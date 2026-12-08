@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay a successful DualFlow trace, independently of its C/IPC implementation."""
+"""Replay a successful SemFlow trace, independently of its C/IPC implementation."""
 
 import argparse
 import csv
@@ -123,7 +123,7 @@ def read_case(path):
 
 @dataclass(frozen=True)
 class Replay:
-    results: dict
+    task_count: int
     events: int
     peak: tuple
     done_out_of_order: bool
@@ -151,7 +151,6 @@ def replay(case, path):
     putting, handling = {}, {}
     stage = {task_id: 'new' for task_id in tasks}
     queues = {t: deque() for t in 'AB'}
-    results = {}
     get_orders = {}
     last_done_get = 0
     inversion = False
@@ -201,7 +200,6 @@ def replay(case, path):
                 require(handling.get(actor) == id_ and stage[id_] == 'processing', 'DONE without matching GET')
                 result = integer(value, -1999, 2001)
                 require(result == 2 * tasks[id_].value + 1, 'incorrect processing result')
-                results[id_] = result
                 stage[id_] = 'done'
                 del handling[actor]
                 inversion |= get_orders[id_] < last_done_get
@@ -214,7 +212,7 @@ def replay(case, path):
                     t = actor[1]
                     require(actor not in handling and not queues[t] and producers[t] <= reaped,
                             f'{actor} reaped before its type drained or closed')
-                    # A final REQ_GET without GET is the exit request in DualFlow.
+                    # A final REQ_GET without GET is the exit request.
                     waiting.discard(actor)
                 reaped.add(actor)
 
@@ -228,9 +226,9 @@ def replay(case, path):
             raise Invalid(f'seq {seq} ({event}, {actor}): {error}') from error
 
     require(reaped == actors, f'missing REAP: {sorted(actors - reaped)}')
-    require(results.keys() == tasks.keys(), 'some ordinary tasks did not reach DONE')
+    require(all(step == 'done' for step in stage.values()), 'some ordinary tasks did not reach DONE')
     require(not (queues['A'] or queues['B'] or putting or waiting or handling), 'unfinished queue, request or work')
-    return Replay(results, len(rows), peaks, inversion)
+    return Replay(len(tasks), len(rows), peaks, inversion)
 
 
 def main():
@@ -243,7 +241,7 @@ def main():
     except (Invalid, OSError, UnicodeError, csv.Error) as error:
         print(f'FAIL: {error}', file=sys.stderr)
         return 1
-    print(f'PASS: {report.events} events, {len(report.results)} tasks, peak (A, B, total) = {report.peak}')
+    print(f'PASS: {report.events} events, {report.task_count} tasks, peak (A, B, total) = {report.peak}')
     return 0
 
 

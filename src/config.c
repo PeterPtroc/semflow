@@ -27,7 +27,7 @@ static bool parse_config(Config *config, char **fields)
     config->capacity = (unsigned)capacity;
     for (size_t group = 0; group < 4; ++group) {
         int count;
-        if (!number(fields[group + 2], 1, 8, &count))
+        if (!number(fields[group + 2], 1, MAX_GROUP_SIZE, &count))
             return false;
         config->group_count[group] = (unsigned)count;
         for (int i = 1; i <= count; ++i) {

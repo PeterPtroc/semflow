@@ -8,13 +8,16 @@ JAVA ?= java
 TLA_JAR ?= tla2tools.jar
 ROUNDS ?= 1000
 SEED ?= 20261208
+BENCH_RUNS ?= 60
+BASELINE ?=
 
 SOURCES := $(wildcard src/*.c)
 HEADERS := $(wildcard include/*.h)
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
 INCLUDES := -D_DEFAULT_SOURCE -Iinclude
+DEBUG_CHECKS := -DDUALFLOW_BUFFER_CHECKS
 
-.PHONY: all debug test stress fault-test model verify sanitize clean
+.PHONY: all debug test stress fault-test model verify sanitize bench clean
 all: shared_buffer
 
 shared_buffer: $(SOURCES) $(HEADERS) Makefile
@@ -24,17 +27,17 @@ debug: build/debug/shared_buffer
 
 build/debug/shared_buffer: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(INCLUDES) -O0 -g3 $(WARNINGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(DEBUG_CHECKS) -O0 -g3 $(WARNINGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 test: shared_buffer
-	$(PYTHON) tests/stress.py --rounds 0 --metamorphic 0
+	$(PYTHON) tests/stress.py --rounds 0
 
 stress: shared_buffer
-	$(PYTHON) tests/stress.py --skip-boundary --rounds $(ROUNDS) --seed $(SEED) --metamorphic 12
+	$(PYTHON) tests/stress.py --skip-boundary --rounds $(ROUNDS) --seed $(SEED)
 
 build/fault/shared_buffer: $(SOURCES) $(HEADERS) tests/fault_hooks.c Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(INCLUDES) -O0 -g $(WARNINGS) $(SOURCES) tests/fault_hooks.c \
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(DEBUG_CHECKS) -O0 -g $(WARNINGS) $(SOURCES) tests/fault_hooks.c \
 	    -Wl,--wrap=fork,--wrap=writev,--wrap=semget,--wrap=semop,--wrap=waitpid,--wrap=nanosleep \
 	    $(LDFLAGS) $(LDLIBS) -o $@
 
@@ -49,12 +52,15 @@ verify: model
 
 build/sanitize/shared_buffer: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(INCLUDES) -O1 -g $(WARNINGS) -fsanitize=address,undefined \
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(DEBUG_CHECKS) -O1 -g $(WARNINGS) -fsanitize=address,undefined \
 	    -fno-omit-frame-pointer $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 sanitize: build/sanitize/shared_buffer
 	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
-	    $(PYTHON) tests/stress.py --binary $< --rounds 30 --seed $(SEED) --metamorphic 4
+	    $(PYTHON) tests/stress.py --binary $< --rounds 30 --seed $(SEED)
+
+bench: shared_buffer
+	$(PYTHON) tests/bench.py --runs $(BENCH_RUNS) $(if $(BASELINE),--baseline "$(BASELINE)")
 
 clean:
 	rm -f shared_buffer

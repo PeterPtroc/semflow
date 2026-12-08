@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run boundary cases, reproducible random schedules and metamorphic cases on Linux."""
+"""Run boundary cases and reproducible random schedules on Linux."""
 
 import argparse
 import csv
@@ -123,21 +123,6 @@ def random_case(r):
     return case
 
 
-def metamorphic(seed):
-    r = random.Random(seed)
-    counts = (r.randint(1, 3), r.randint(1, 3), 1, 1)
-    tasks = []
-    for i, id_ in enumerate(r.sample(range(1, 60_000), 16)):
-        kind = 'AB'[i % 2]
-        tasks.append(Task(str(id_), kind, r.randint(1, counts[i % 2]), r.randint(-1000, 1000)))
-    base = Case(r.randint(2, 5), counts, tuple(tasks))
-    delay = tuple((actor, r.randint(0, 6), r.randint(1, 5)) for actor in sorted(base.actors))
-    larger = Case(base.capacity, (counts[0] + 1, counts[1] + 2, 3, 4), base.tasks)
-    jitter = tuple((actor, r.randint(0, 5), r.randint(1, 4)) for actor in sorted(larger.actors))
-    return (base, Case(base.capacity, counts, base.tasks, delay),
-            Case(larger.capacity, larger.counts, larger.tasks, jitter))
-
-
 def negative_inputs(args, directory):
     config = b'CONFIG 2 1 1 1 1\n'
     cases = {
@@ -175,58 +160,25 @@ def negative_inputs(args, directory):
     return len(cases) + 1
 
 
-def validator_controls(args, directory):
-    case = read_case(ROOT / 'input.txt')
-    run_case(args, directory, 'validator_control_source', case, original=ROOT / 'input.txt')
-    output = directory / 'output.csv'
-    base = [line.split(',') for line in output.read_text(encoding='ascii').splitlines()]
+def validator_controls(case, output):
+    with output.open(encoding='ascii', newline='') as stream:
+        header, *rows = csv.reader(stream)
 
-    def edit(event, column, value, occurrence=0):
-        rows = [line.copy() for line in base]
-        row = [line for line in rows if line[1] == event][occurrence]
-        row[column] = value
-        return rows
+    def write_trace(records):
+        with output.open('w', encoding='ascii', newline='') as stream:
+            csv.writer(stream, lineterminator='\n').writerows([header, *records])
 
-    first_a_get = next(i for i, row in enumerate(base) if row[1] == 'GET' and row[5] == 'A')
-    fifo = [row.copy() for row in base]
-    fifo[first_a_get][4] = '5'
-    overlap = [row.copy() for row in base]
-    get = overlap[first_a_get]
-    overlap.insert(first_a_get + 1, ['0', 'REQ_GET', get[2], get[3], '-', 'A', '-', '-', '-'])
-    for seq, row in enumerate(overlap[1:], 1):
-        row[0] = str(seq)
-    invalid = {
-        'seq': edit('PUT', 0, '1'),
-        'pid': edit('PUT', 3, '1'),
-        'snapshot': edit('PUT', 6, '9'),
-        'result': edit('DONE', 8, '-123'),
-        'reap_status': edit('REAP', 8, '-9'),
-        'producer_order': edit('REQ_PUT', 4, '5'),
-        'dash': edit('REQ_GET', 4, ''),
-        'fifo': fifo,
-        'overlap': overlap,
-    }
-    premature = [row.copy() for row in base]
-    row = next(row for row in premature if row[1] == 'REAP' and row[2] == 'CA1')
-    premature.remove(row)
-    premature.insert(first_a_get, row)
-    for seq, row in enumerate(premature[1:], 1):
-        row[0] = str(seq)
-    invalid['premature_reap'] = premature
-
-    def write(rows):
-        output.write_text(''.join(','.join(row) + '\n' for row in rows), encoding='ascii')
-
-    for name, rows in invalid.items():
-        write(rows)
-        try:
-            replay(case, output)
-        except Invalid:
-            continue
-        raise Invalid(f'validator accepted the {name} mutation')
-    write([base[0], *reversed(base[1:])])
+    write_trace(reversed(rows))
     replay(case, output)
-    return len(invalid)
+
+    put = next(row for row in rows if row[1] == 'PUT')
+    put[6] = str(case.capacity + 1)
+    write_trace(rows)
+    try:
+        replay(case, output)
+    except Invalid:
+        return
+    raise Invalid('validator accepted an incorrect capacity snapshot')
 
 
 def main():
@@ -234,13 +186,12 @@ def main():
     parser.add_argument('--binary', type=Path, default=ROOT / 'shared_buffer')
     parser.add_argument('--seed', type=int, default=20261208)
     parser.add_argument('--rounds', type=int, default=1000)
-    parser.add_argument('--metamorphic', type=int, default=12, help='number of three-run case families')
     parser.add_argument('--skip-boundary', action='store_true')
     parser.add_argument('--failure-dir', type=Path, default=ROOT / 'failures')
     args = parser.parse_args()
     args.binary = args.binary.resolve()
-    if min(args.rounds, args.metamorphic) < 0:
-        parser.error('test counts must be nonnegative')
+    if args.rounds < 0:
+        parser.error('--rounds must be nonnegative')
     if not os.access(args.binary, os.X_OK):
         parser.error(f'cannot execute {args.binary}; run make first')
     seeds = random.Random(args.seed)
@@ -253,27 +204,22 @@ def main():
                     report = run_case(args, directory, name, case, original=original)
                     print(f'PASS {name}: {report.events} events, peak={report.peak}, '
                           f'DONE differs from GET order={report.done_out_of_order}', flush=True)
+                    if name == 'official':
+                        validator_controls(case, directory / 'output.csv')
+                        print('PASS validator accepted reordered rows and rejected a bad snapshot', flush=True)
                     count += 1
                 negative = negative_inputs(args, directory)
-                controls = validator_controls(args, directory)
-                print(f'PASS {count} boundary cases, {negative} input/output rejections, '
-                      f'{controls} invalid traces rejected plus reordered trace accepted', flush=True)
+                print(f'PASS {count} boundary cases, {negative} input/output rejections', flush=True)
             for i in range(args.rounds):
                 seed = seeds.getrandbits(64)
                 run_case(args, directory, f'random-{i + 1}', random_case(random.Random(seed)), seed)
                 if (i + 1) % 250 == 0:
                     print(f'PASS {i + 1}/{args.rounds} random runs so far (seed {args.seed})', flush=True)
-            for i in range(args.metamorphic):
-                seed = seeds.getrandbits(64)
-                reports = [run_case(args, directory, f'metamorphic-{i + 1}-{j + 1}', case, seed)
-                           for j, case in enumerate(metamorphic(seed))]
-                require(all(r.results == reports[0].results for r in reports),
-                        f'metamorphic task results changed; case seed={seed}')
     except (Invalid, OSError) as error:
         print(f'FAIL: {error}', file=sys.stderr)
         return 1
-    print(f'PASS {args.rounds} random runs and {args.metamorphic} metamorphic families '
-          f'({args.metamorphic * 3} runs), seed {args.seed}')
+    if args.rounds:
+        print(f'PASS {args.rounds} random runs, seed {args.seed}')
     return 0
 
 

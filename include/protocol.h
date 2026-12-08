@@ -6,7 +6,8 @@
 #include <stdio.h>
 
 #define MAX_CAPACITY 32
-#define MAX_ACTORS 32
+#define MAX_GROUP_SIZE 8
+#define MAX_ACTORS (4 * MAX_GROUP_SIZE)
 #define MAX_TASKS 100
 
 typedef enum { TYPE_A, TYPE_B, TYPE_COUNT } TaskType;

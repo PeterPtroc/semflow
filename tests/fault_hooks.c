@@ -21,6 +21,9 @@ int __real_semop(int semid, struct sembuf *changes, size_t count);
 pid_t __real_waitpid(pid_t pid, int *status, int options);
 int __real_nanosleep(const struct timespec *req, struct timespec *rem);
 
+static pid_t parent_pid;
+static unsigned children, reaped;
+
 static bool mode(const char *name)
 {
     const char *selected = getenv("DUALFLOW_TEST_FAULT");
@@ -38,6 +41,7 @@ static bool interrupt_once(bool *seen)
 
 int __wrap_semget(key_t key, int nsems, int flags)
 {
+    parent_pid = getpid();
     int id = __real_semget(key, nsems, flags);
     if (id >= 0)
         fprintf(stderr, "test semid %d\n", id);
@@ -51,23 +55,25 @@ pid_t __wrap_fork(void)
         errno = EAGAIN;
         return -1;
     }
-    return __real_fork();
+    pid_t pid = __real_fork();
+    if (pid > 0)
+        ++children;
+    return pid;
 }
 
 ssize_t __wrap_writev(int fd, const struct iovec *parts, int count)
 {
     static bool seen;
-    static const char pattern[] = ",PUT,PA1,";
+    static unsigned calls;
+    if (getpid() != parent_pid || children != reaped) {
+        errno = EPROTO;
+        return -1;
+    }
     if (interrupt_once(&seen))
         return -1;
-    if (mode("locked_child")) {
-        const char *prefix = parts[0].iov_base;
-        for (size_t i = 0; i + sizeof pattern - 1 <= parts[0].iov_len; ++i) {
-            if (memcmp(prefix + i, pattern, sizeof pattern - 1) == 0) {
-                kill(getpid(), SIGKILL);
-                _exit(125);
-            }
-        }
+    if (++calls == 2 && mode("write")) {
+        errno = ENOSPC;
+        return -1;
     }
     if (mode("retry") && (count > 1 || parts[0].iov_len > 5)) {
         struct iovec truncated = parts[0];
@@ -83,6 +89,12 @@ int __wrap_semop(int semid, struct sembuf *changes, size_t count)
     static bool seen;
     if (interrupt_once(&seen))
         return -1;
+    if (count == 2 && changes[0].sem_op == 1 && changes[1].sem_op == 1 &&
+        getpid() != parent_pid && mode("locked_child")) {
+        /* PUT was recorded, but the worker still owns MUTEX. */
+        kill(getpid(), SIGKILL);
+        _exit(125);
+    }
     if (count == 2 && changes[1].sem_op > 1 && mode("close_publish")) {
         errno = EIO;
         return -1;
@@ -95,12 +107,13 @@ pid_t __wrap_waitpid(pid_t pid, int *status, int options)
     static bool seen;
     if (interrupt_once(&seen))
         return -1;
-    pid_t reaped = __real_waitpid(pid, status, options);
-    if (reaped > 0) {
+    pid_t child = __real_waitpid(pid, status, options);
+    if (child > 0) {
+        ++reaped;
         int code = WIFEXITED(*status) ? WEXITSTATUS(*status) : -WTERMSIG(*status);
-        fprintf(stderr, "test reap %jd %d\n", (intmax_t)reaped, code);
+        fprintf(stderr, "test reap %jd %d\n", (intmax_t)child, code);
     }
-    return reaped;
+    return child;
 }
 
 int __wrap_nanosleep(const struct timespec *req, struct timespec *rem)

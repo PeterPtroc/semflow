@@ -40,9 +40,10 @@ static int produce(const Run *run, const Config *config, size_t index, pid_t pid
 static int consume(const Run *run, const Actor *actor, pid_t pid)
 {
     TaskType type = actor->type;
+    if (trace_event(run, REQ_GET, actor, pid, NULL, 0) == -1)
+        return -1;
     for (;;) {
-        if (trace_event(run, REQ_GET, actor, pid, NULL, 0) == -1 ||
-            ipc_begin_get(run->semid, type) == -1)
+        if (ipc_begin_get(run->semid, type) == -1)
             return -1;
         Task task;
         if (!buffer_get(&run->shared->buffer, type, &task)) {
@@ -56,7 +57,11 @@ static int consume(const Run *run, const Actor *actor, pid_t pid)
             delay_ms(actor->work_ms) == -1)
             return -1;
         int result = 2 * task.value + 1;
-        if (trace_event(run, DONE, actor, pid, &task, result) == -1)
+        /* Record the completed task and the next request before waiting. */
+        if (ipc_lock(run->semid) == -1 ||
+            trace_locked(run, DONE, actor, pid, &task, result) == -1 ||
+            trace_locked(run, REQ_GET, actor, pid, NULL, 0) == -1 ||
+            ipc_unlock(run->semid) == -1)
             return -1;
     }
 }

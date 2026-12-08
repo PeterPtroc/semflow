@@ -43,7 +43,7 @@ static int open_output(const char *path, const struct stat *input_info)
         fprintf(stderr, "output must be a regular file\n");
     else if (info.st_dev == input_info->st_dev && info.st_ino == input_info->st_ino)
         fprintf(stderr, "input and output refer to the same file\n");
-    else if (ftruncate(fd, 0) == -1 || trace_header(fd) == -1)
+    else if (ftruncate(fd, 0) == -1)
         perror("initialize output");
     else
         return fd;
@@ -66,7 +66,7 @@ static int exit_status(int status)
     return WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
 }
 
-static void abort_children(const Run *run, const Config *config, pid_t *children)
+static bool abort_children(const Run *run, const Config *config, pid_t *children)
 {
     int status[MAX_ACTORS];
     bool all_reaped = true;
@@ -82,13 +82,14 @@ static void abort_children(const Run *run, const Config *config, pid_t *children
         }
     }
     if (!all_reaped)
-        return;
+        return false;
     /* No other writers remain, even if a failed syscall left the mutex held. */
     for (size_t i = 0; i < config->actor_count; ++i) {
         if (children[i] > 0 && trace_locked(run, REAP, &config->actors[i], children[i], NULL,
                                            exit_status(status[i])) == -1)
             perror("trace REAP during cleanup");
     }
+    return true;
 }
 
 static int close_type(const Run *run, const Config *config, TaskType type)
@@ -99,7 +100,7 @@ static int close_type(const Run *run, const Config *config, TaskType type)
     return ipc_publish(run->semid, type, config->group_count[2 + type]);
 }
 
-static int run_children(const Run *run, const Config *config)
+static int run_children(const Run *run, const Config *config, bool *all_reaped)
 {
     pid_t children[MAX_ACTORS] = {0};
     unsigned producers[TYPE_COUNT] = {config->group_count[0], config->group_count[1]};
@@ -149,10 +150,11 @@ static int run_children(const Run *run, const Config *config)
             goto failed;
         }
     }
+    *all_reaped = true;
     return 0;
 
 failed:
-    abort_children(run, config, children);
+    *all_reaped = abort_children(run, config, children);
     return -1;
 }
 
@@ -164,7 +166,9 @@ int main(int argc, char **argv)
     }
 
     Config config = {0};
-    Run run = {.shared = MAP_FAILED, .semid = -1, .output_fd = -1};
+    Run run = {.shared = MAP_FAILED, .semid = -1};
+    int output_fd = -1;
+    bool all_reaped = false;
     int result = EXIT_FAILURE;
     struct stat input_info;
     if (read_input(argv[1], &config, &input_info) == -1)
@@ -175,8 +179,8 @@ int main(int argc, char **argv)
         perror("configure SIGCHLD");
         goto cleanup;
     }
-    run.output_fd = open_output(argv[2], &input_info);
-    if (run.output_fd == -1)
+    output_fd = open_output(argv[2], &input_info);
+    if (output_fd == -1)
         goto cleanup;
     run.shared = mmap(NULL, sizeof *run.shared, PROT_READ | PROT_WRITE,
                       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -185,12 +189,13 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     buffer_init(&run.shared->buffer, config.capacity);
+    atomic_init(&run.shared->trace_count, 0);
     run.semid = ipc_create(config.capacity);
     if (run.semid == -1) {
         perror("initialize semaphores");
         goto cleanup;
     }
-    if (run_children(&run, &config) == 0)
+    if (run_children(&run, &config, &all_reaped) == 0)
         result = EXIT_SUCCESS;
 
 cleanup:
@@ -198,11 +203,15 @@ cleanup:
         perror("remove semaphores");
         result = EXIT_FAILURE;
     }
+    if (all_reaped && trace_write(run.shared, output_fd) == -1) {
+        perror("write output");
+        result = EXIT_FAILURE;
+    }
     if (run.shared != MAP_FAILED && munmap(run.shared, sizeof *run.shared) == -1) {
         perror("munmap");
         result = EXIT_FAILURE;
     }
-    if (run.output_fd != -1 && close(run.output_fd) == -1) {
+    if (output_fd != -1 && close(output_fd) == -1) {
         perror("close output");
         result = EXIT_FAILURE;
     }

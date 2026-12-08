@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 from stress import execute, failure
-from validate import Invalid, read_case, replay, require
+from validate import HEADER, Invalid, read_case, replay, require
 
 
 def main():
@@ -19,9 +19,12 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='dualflow-fault-') as tmp:
         source, output = Path(tmp) / 'input.txt', Path(tmp) / 'output.csv'
-        source.write_text('CONFIG 2 1 1 2 1\nDELAY CA1 5 1\nTASK 7 A 1 4\nTASK 99 A 1 -4\n', encoding='ascii')
+        long_id = '7' * 8192
+        source.write_text(f'CONFIG 2 1 1 2 1\nDELAY CA1 5 1\nTASK {long_id} A 1 4\nTASK 99 A 1 -4\n',
+                          encoding='ascii')
         for mode, count, message in (('retry', 5, ''), ('fork', 2, 'fork:'),
-                                     ('locked_child', 5, 'status -9'), ('close_publish', 5, 'publish closure:')):
+                                     ('locked_child', 5, 'status -9'), ('close_publish', 5, 'publish closure:'),
+                                     ('write', 5, 'write output:')):
             output.unlink(missing_ok=True)
             env = dict(os.environ, DUALFLOW_TEST_FAULT=mode)
             code, stdout, stderr = execute(args.binary.resolve(), source, output, 5, env)
@@ -34,6 +37,17 @@ def main():
                 reaped = re.findall(rb'^test reap ([0-9]+) (-?[0-9]+)$', stderr, re.MULTILINE)
                 require(len(reaped) == len(dict(reaped)) == count,
                         f'expected {count} distinct waitpid returns, saw {reaped}')
+                with output.open(encoding='ascii', newline='') as stream:
+                    require(stream.readline().rstrip('\n') == HEADER, 'missing output header')
+                    rows = list(csv.reader(stream, strict=True))
+                require([row[0] for row in rows] == [str(i) for i in range(1, len(rows) + 1)],
+                        'physical trace order does not match seq')
+                require(all(len(row) == 9 for row in rows), 'incomplete event row')
+                if mode == 'write':
+                    require(not rows, 'expected ENOSPC on the first event batch')
+                else:
+                    logged = sorted((row[3].encode(), row[8].encode()) for row in rows if row[1] == 'REAP')
+                    require(logged == sorted(reaped), 'CSV reaps differ from actual waitpid returns')
                 if mode == 'retry':
                     require(code == 0, 'interrupted syscall did not retry')
                     replay(read_case(source), output)
