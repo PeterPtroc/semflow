@@ -1,0 +1,61 @@
+CC = gcc
+CPPFLAGS ?=
+CFLAGS ?= -O2
+LDFLAGS ?=
+LDLIBS ?=
+PYTHON ?= python3
+JAVA ?= java
+TLA_JAR ?= tla2tools.jar
+ROUNDS ?= 1000
+SEED ?= 20261208
+
+SOURCES := $(wildcard src/*.c)
+HEADERS := $(wildcard include/*.h)
+WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
+INCLUDES := -D_DEFAULT_SOURCE -Iinclude
+
+.PHONY: all debug test stress fault-test model verify sanitize clean
+all: shared_buffer
+
+shared_buffer: $(SOURCES) $(HEADERS) Makefile
+	$(CC) $(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(WARNINGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+
+debug: build/debug/shared_buffer
+
+build/debug/shared_buffer: $(SOURCES) $(HEADERS) Makefile
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(INCLUDES) -O0 -g3 $(WARNINGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+
+test: shared_buffer
+	$(PYTHON) tests/stress.py --rounds 0 --metamorphic 0
+
+stress: shared_buffer
+	$(PYTHON) tests/stress.py --skip-boundary --rounds $(ROUNDS) --seed $(SEED) --metamorphic 12
+
+build/fault/shared_buffer: $(SOURCES) $(HEADERS) tests/fault_hooks.c Makefile
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(INCLUDES) -O0 -g $(WARNINGS) $(SOURCES) tests/fault_hooks.c \
+	    -Wl,--wrap=fork,--wrap=writev,--wrap=semget,--wrap=semop,--wrap=waitpid,--wrap=nanosleep \
+	    $(LDFLAGS) $(LDLIBS) -o $@
+
+fault-test: build/fault/shared_buffer
+	$(PYTHON) tests/faults.py $<
+
+model:
+	$(PYTHON) verification/model.py
+
+verify: model
+	$(PYTHON) verification/tlc.py --java "$(JAVA)" --jar "$(TLA_JAR)"
+
+build/sanitize/shared_buffer: $(SOURCES) $(HEADERS) Makefile
+	mkdir -p $(@D)
+	$(CC) $(CPPFLAGS) $(INCLUDES) -O1 -g $(WARNINGS) -fsanitize=address,undefined \
+	    -fno-omit-frame-pointer $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+
+sanitize: build/sanitize/shared_buffer
+	ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+	    $(PYTHON) tests/stress.py --binary $< --rounds 30 --seed $(SEED) --metamorphic 4
+
+clean:
+	rm -f shared_buffer
+	rm -rf build

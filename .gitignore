@@ -1,0 +1,5 @@
+/shared_buffer
+/build/
+/output.csv
+/failures/
+__pycache__/
