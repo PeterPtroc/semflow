@@ -6,6 +6,8 @@ Local Open Scope Z_scope.
 Section Safety.
 Context {Job : Type}.
 
+(* 生产者申请到空位时，任务 j 暂时从 todo 中分离，但还没进队列。
+   此时 remaining 必须把 j 算回去，等 PutCommit 后才由 queue 接手。 *)
 Definition remaining (p : @Producer Job) : list Job :=
   match p with
   | PWait _ todo | PStored _ todo => todo
@@ -16,16 +18,25 @@ Definition submitted (p : @Producer Job) : list Job :=
   rev (match p with
        | PWait ds _ | PStored ds _ | PReserved ds _ _ | PExited ds | PReaped ds => ds
        end).
+(* 反转历史得到按提交顺序排列的前缀，再接待生产后缀，即可还原原计划。 *)
 Definition plan p := submitted p ++ remaining p.
+(* GetCommit 已把任务移出队列。从 CTaken 到 CWork 都由消费者持有，
+   直到 Done 才转入完成记录。 *)
 Definition held (c : @Consumer Job) : list Job :=
   match c with CTaken j | CWork j => [j] | _ => [] end.
+(* flat_map 把各进程的任务清单接在一起。puts 和 gets 是操作历史，
+   同一个任务可能在两份历史里都出现，因此清点任务时只算它当前所在的位置。 *)
 Definition inventory l := flat_map remaining (ps l) ++ queue l ++ flat_map held (cs l) ++ done l.
 Definition global_inventory s := inventory (lane_a s) ++ inventory (lane_b s).
 Definition fifo (l : @Lane Job) : Prop := puts l = gets l ++ queue l.
 Definition burns (l : @Lane Job) := tally c_burned (cs l).
+(* 开始关闭意味着生产者已全部回收。只要有消费者用过退出许可，
+   就能推出关闭已发布且本类队列已空，此后也不会有新的放入。 *)
 Definition closure_safe l :=
   (closure l <> Open -> Forall reaped_p (ps l)) /\
   (0 < burns l -> closure l = Published /\ queue l = []).
+(* 取走的任务要么还在处理，要么已完成。不同消费者可以乱序完成，
+   所以这里用排列关系，而上面的 fifo 要求两个列表逐项相等。 *)
 Definition consumption_history l := Permutation (gets l) (flat_map held (cs l) ++ done l).
 Definition finished_lane (l : @Lane Job) :=
   closure l = Published /\ Forall reaped_p (ps l) /\ Forall reaped_c (cs l).
@@ -50,7 +61,9 @@ Lemma permutation_push3 j (pre mid endpre tail : list Job) :
   Permutation (j :: pre ++ mid ++ endpre ++ tail) (pre ++ mid ++ endpre ++ j :: tail).
 Proof. repeat rewrite app_assoc. apply Permutation_middle. Qed.
 
-(* Inventory tracks every occurrence, even at reserved/taken boundaries. *)
+(* 对 LocalStep 分类。多数动作只改变进程阶段，展开清单后两边完全相同。
+   剩下三种动作分别将一份任务从生产者移到队尾、从队首移交消费者、
+   从消费者移到完成记录。只须证明移动前后互为排列。 *)
 Theorem local_task_conservation (x y : @Lane Job) a : LocalStep x a y ->
   Permutation (inventory x) (inventory y).
 Proof.
@@ -63,6 +76,8 @@ Proof.
   - apply Permutation_middle.
 Qed.
 
+(* 放入时给 puts 和 queue 同时追加 j。取出时把 queue 的首项移到 gets
+   末尾，gets ++ queue 保持原样。两种情况都只需列表拼接的结合律。 *)
 Theorem local_fifo (x y : @Lane Job) a : LocalStep x a y -> fifo x -> fifo y.
 Proof.
   intros H F; destruct H; exact F || (unfold fifo in *; cbn [puts gets queue] in *);
@@ -89,7 +104,8 @@ Proof.
   intros H [P E]; destruct H; split; cbn [ps cs closure queue] in *; try exact P;
     unfold burns in *; cbn [cs] in *; repeat rewrite tally_app in *;
     cbn [tally c_burned] in *; try exact E.
-  (* Closed producers cannot change phase, even when reaping a child. *)
+  (* 一旦开始关闭，生产者已全部处于 PReaped。于是再放入、退出或回收
+     生产者的分支都与此前提矛盾。 *)
   all: try solve [intros F; specialize (P F); apply Forall_app in P as [_ P]; inversion P; contradiction].
   all: try solve [intros F; contradiction].
   all: try solve [intros Hburn; specialize (E ltac:(lia)); intuition discriminate].
@@ -120,6 +136,8 @@ Proof. induction n; simpl; auto. Qed.
 Lemma initial_inventory (plans : list (list Job)) n : inventory (initial_lane plans n) = concat plans.
 Proof. unfold inventory, initial_lane; cbn [ps cs queue done]; rewrite initial_remaining, initial_held; apply app_nil_r. Qed.
 
+(* 从初态的两组生产计划出发，沿可达路径逐步应用局部守恒。
+   一步只改变一类，另一类的清单作为相同的前缀或后缀保留。 *)
 Theorem task_conservation k pa pb ca cb (s : @State Job) :
   Reachable (initial k pa pb ca cb) s ->
   Permutation (concat pa ++ concat pb) (global_inventory s).
@@ -132,6 +150,8 @@ Proof.
     + apply Permutation_app_head. eapply local_task_conservation; eassumption.
 Qed.
 
+(* t 是本步动作所属的类别，u 是要检查的类别。两者相同才需要证明
+   新的历史满足条件，否则直接沿用归纳假设。 *)
 Theorem histories k pa pb ca cb (s : @State Job) : Reachable (initial k pa pb ca cb) s ->
   (forall t, fifo (select t s) /\ consumption_history (select t s)).
 Proof.
@@ -148,6 +168,8 @@ Lemma finished_no_remaining (l : @Lane Job) : finished_lane l -> flat_map remain
 Proof. intros [_ [P _]]; induction P as [|p tail Hp _ IH]; auto; destruct p; try contradiction; exact IH. Qed.
 Lemma finished_no_held (l : @Lane Job) : finished_lane l -> flat_map held (cs l) = [].
 Proof. intros [_ [_ C]]; induction C as [|c tail Hc _ IH]; auto; destruct c; try contradiction; exact IH. Qed.
+(* 每类至少有一名消费者很关键。终态时它已回收，必然领过退出许可，
+   从而可用 closure_safe 推出队列为空。 *)
 Lemma finished_empty (l : @Lane Job) : closure_safe l -> finished_lane l -> cs l <> [] -> queue l = [].
 Proof.
   intros [_ E] [_ [_ C]] Has. destruct (cs l) as [|c tail] eqn:CSeq; [contradiction |].
@@ -159,6 +181,8 @@ Proof.
   exact (proj2 (E Hone)).
 Qed.
 
+(* 在终态，待生产、仍排队、在手处理三部分都为空。把它们从守恒式
+   消去，剩下的恰好是两类已完成任务。 *)
 Theorem terminal_completed k pa pb ca cb (s : @State Job) :
   Reachable (initial k pa pb ca cb) s -> cs (lane_a s) <> [] -> cs (lane_b s) <> [] ->
   terminal s -> Permutation (concat pa ++ concat pb) (done (lane_a s) ++ done (lane_b s)).
@@ -190,6 +214,7 @@ Proof.
       split; try assumption; (eapply Permutation_trans; [eassumption | eapply local_task_conservation; eassumption]).
 Qed.
 
+(* 分别对两类做守恒证明，排除总数正确却把 A 任务交给 B 消费者的情形。 *)
 Theorem lane_type_isolation k pa pb ca cb (s : @State Job) (kind_of : Job -> Kind) :
   Forall (fun j => kind_of j = A) (concat pa) -> Forall (fun j => kind_of j = B) (concat pb) ->
   Reachable (initial k pa pb ca cb) s ->
@@ -207,6 +232,8 @@ Proof.
   unfold fifo in F; rewrite F in AllPuts. now apply Forall_app in AllPuts as [AllGets _].
 Qed.
 
+(* 先把初始 ID 唯一性传给当前清单，再分别推出 PUT、GET、DONE 各自
+   没有重复 ID。同一 ID 依次出现在三种不同历史里是正常的。 *)
 Theorem histories_have_no_duplicate_ids {Id : Type} (id : Job -> Id) k pa pb ca cb (s : @State Job) :
   NoDup (map id (concat pa ++ concat pb)) -> Reachable (initial k pa pb ca cb) s ->
   forall t, let l := select t s in
@@ -230,6 +257,7 @@ Proof.
   repeat apply NoDup_app_remove_l in L. exact L.
 Qed.
 
+(* 每名生产者都遵循自己的输入顺序。多个生产者之间如何交错仍由调度决定。 *)
 Theorem producer_submits_in_order k pa pb ca cb (s : @State Job) :
   Reachable (initial k pa pb ca cb) s ->
   map plan (ps (lane_a s)) = pa /\ map plan (ps (lane_b s)) = pb.

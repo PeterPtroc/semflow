@@ -6,6 +6,7 @@
 
 static const char whitespace[] = " \t\r\n\v\f";
 
+/* 普通数值字段必须整词转换成功，拒绝空串、溢出和诸如 12x 的尾随字符。 */
 static bool number(const char* text, int min, int max, int* out) {
   char* end;
   errno = 0;
@@ -17,6 +18,8 @@ static bool number(const char* text, int min, int max, int* out) {
 }
 
 static bool parse_config(Config* config, char** fields) {
+  /* CONFIG 中四个进程数依次属于 PA、PB、CA、CB。组内编号从 1 起，
+     上限为 8，因此进程名只需两个字母、一位数字和结尾的空字符。 */
   static const char roles[] = "PPCC";
   static const char types[] = "ABAB";
   int capacity;
@@ -46,6 +49,7 @@ static bool parse_delay(Config* config, char** fields) {
   for (size_t i = 0; i < config->actor_count; ++i) {
     Actor* actor = &config->actors[i];
     if (strcmp(actor->name, fields[1]) == 0) {
+      /* 配置初始为零，重复指定同一进程时后读到的 DELAY 覆盖前一次。 */
       actor->start_ms = start;
       actor->work_ms = work;
       return true;
@@ -54,6 +58,8 @@ static bool parse_delay(Config* config, char** fields) {
   return false;
 }
 
+/* 只移动指针，不把 ID 转成机器整数。+007 与 7 都得到 "7"，全零和空串
+   都没有有效数字。返回值借用原字段的存储，保存到任务表前还要复制。 */
 static const char* normalize_task_id(const char* id) {
   if (*id == '+') ++id;
   id += strspn(id, "0");
@@ -80,11 +86,14 @@ static const char* parse_task(Config* config, char** fields) {
 
   const char* id = normalize_task_id(fields[1]);
   if (id == NULL) return "task ID must be a positive decimal integer";
+  /* 在全部已接受的任务中判重，A、B 之间也不能复用 ID。 */
   for (size_t i = 0; i < config->task_count; ++i) {
     if (strcmp(config->tasks[i].id, id) == 0) return "duplicate task ID";
   }
   char* copy = strdup(id);
   if (copy == NULL) return "cannot allocate task ID";
+  /* 输入的 producer 是组内编号。PB 组排在所有 PA 之后，转换为 actors
+     的全局下标后，子进程就能直接用自己的下标筛选任务。 */
   size_t first = type == TYPE_A ? 0 : config->group_count[TYPE_A];
   Task* task = &config->tasks[config->task_count];
   task->id = copy;
@@ -95,6 +104,7 @@ static const char* parse_task(Config* config, char** fields) {
   return NULL;
 }
 
+/* 返回含关键字在内的字段数。首次只接受 CONFIG，之后只接受 DELAY 和 TASK。 */
 static size_t record_size(const char* keyword, bool has_config) {
   if (!has_config) return strcmp(keyword, "CONFIG") == 0 ? 6 : 0;
   if (strcmp(keyword, "DELAY") == 0) return 4;
@@ -108,6 +118,8 @@ static const char* parse_record(Config* config, size_t count, char** fields) {
 }
 
 int config_read(FILE* input, Config* config) {
+  /* getline 按行取数据，记录按字段数划分。一条记录可以跨行，一行也可含
+     多条记录。count 是已收集的字段数，start_line 用来报告记录的起始行。 */
   char* line = NULL;
   char* fields[6];
   size_t capacity = 0, line_no = 0, start_line = 0, count = 0, expected = 0;
@@ -128,6 +140,7 @@ int config_read(FILE* input, Config* config) {
       break;
     }
     ++line_no;
+    /* 在按 C 字符串分词前检查整行，防止内嵌的 NUL 隐藏后半段输入。 */
     if (memchr(line, '\0', (size_t)length) != NULL) {
       start_line = line_no;
       error = "embedded NUL";
@@ -144,6 +157,7 @@ int config_read(FILE* input, Config* config) {
           break;
         }
       }
+      /* 下一次 getline 可能覆盖或重新分配 line，跨行字段必须独立保存。 */
       fields[count] = strdup(word);
       if (fields[count] == NULL) {
         error = "cannot allocate input field";
@@ -159,6 +173,7 @@ int config_read(FILE* input, Config* config) {
     if (error != NULL) break;
   }
 
+  /* 这里释放未提交记录的临时字段。已存入配置的 ID 由 config_destroy 释放。 */
   if (error != NULL) fprintf(stderr, "input line %zu: %s\n", start_line, error);
   while (count != 0) free(fields[--count]);
   free(line);

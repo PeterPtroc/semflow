@@ -11,9 +11,9 @@ static unsigned size(const Buffer* buffer) {
 }
 
 static void check(const Buffer* buffer) {
-  /* A lane normally holds at most capacity - 1 tasks. SEM_UNDO can
-     hand us the mutex after a consumer died during compaction. Never
-     inspect that prefix or interpret it as a closed, empty lane. */
+  /* 单类最多占 K−1 格，故 MAX_CAPACITY 可专门标记“左移尚未完成”。
+     若消费者中途退出，SEM_UNDO 会释放锁，但不会修好数组。接手者必须
+     在计算长度或读取槽位前退出。即使关闭断言，这两项检查也要保留。 */
   if (buffer->count[TYPE_A] == MAX_CAPACITY) _exit(1);
   if (buffer->count[TYPE_B] == MAX_CAPACITY) _exit(1);
 #ifndef NDEBUG
@@ -23,7 +23,7 @@ static void check(const Buffer* buffer) {
   assert(buffer->count[TYPE_B] < buffer->capacity);
   assert(size(buffer) <= buffer->capacity);
 
-#ifdef DUALFLOW_BUFFER_CHECKS
+#ifdef DUALFLOW_BUFFER_CHECKS /* 遍历有效区，独立核对两类的实际数量。 */
   unsigned counts[TYPE_COUNT] = {0};
   for (unsigned i = 0; i < size(buffer); ++i) {
     const Task* task = &buffer->slots[i];
@@ -38,15 +38,15 @@ static void check(const Buffer* buffer) {
 }
 
 void buffer_init(Buffer* buffer, unsigned capacity) {
-  /* Slots become active only when initialized by buffer_put. */
+  /* 两个计数为零即表示空队列，尚未放入任务的槽位不会被读取。 */
   buffer->capacity = capacity;
   buffer->count[TYPE_A] = 0;
   buffer->count[TYPE_B] = 0;
   check(buffer);
 }
 
-/* Keep the shared stores on opposite sides of the copy even at -O2.
-   The production GCC must treat this call as an opaque memory effect. */
+/* 用 noipa 限制 GCC 的跨函数优化，避免在 -O2 下把搬移前后的计数写入
+   合并或移过复制操作。这样中途退出时，其他进程仍能识别未完成的搬移。 */
 __attribute((noipa)) static void task_copy(Task* dest, const Task* src) {
   dest->id = src->id;
   dest->type = src->type;
@@ -70,7 +70,7 @@ void buffer_put(Buffer* buffer, const Task* task) {
   for (unsigned i = 0; i < total; ++i)
     assert(strcmp(buffer->slots[i].id, task->id) != 0);
 #endif
-  task_copy(&buffer->slots[total], task);
+  task_copy(&buffer->slots[total], task); /* 先写队尾，再将新槽位计入有效区。 */
   ++buffer->count[task->type];
   check(buffer);
 }
@@ -80,14 +80,18 @@ bool buffer_get(Buffer* buffer, TaskType type, Task* task) {
   assert((unsigned)type < TYPE_COUNT);
   if (buffer->count[type] == 0) return false;
 
+  /* 从头找第一个同类任务。例如 [A7, B3, A5] 中取 B 会跳过 A7，
+     取走 B3 后仍是 [A7, A5]，两类各自的相对次序都保持不变。 */
   unsigned total = size(buffer);
   unsigned index = 0;
   for (; index < total; ++index) {
     if (buffer->slots[index].type == type) break;
   }
+  /* 本类计数大于零却找不到任务，不能再按该下标访问数组。 */
   if (index >= total) _exit(1);
   task_copy(task, &buffer->slots[index]);
-  /* Publish the new count in one store only after all moves finish. */
+  /* 先保存取出的任务，再标记搬移中。从前向后左移可避免覆盖未读的源槽位。
+     全部复制完成后一次写回实际计数，原尾槽自动落在有效区之外。 */
   unsigned remaining = buffer->count[type] - 1;
   buffer->count[type] = MAX_CAPACITY;
   for (unsigned next = index + 1; next < total; ++next)

@@ -1497,6 +1497,8 @@ THEOREMS = {
                                  'record_dispatch_selects_handler', 'record_dispatch_returns_reply',
                                  'linked_reader_dispatches_full_record'),
 }
+# make prove 采用 protocol 范围。先按依赖顺序编译这七个模块，
+# 再由 protocol_sources 加入演示定理和独立的命题检查。
 PROTOCOL_MODULES = ('Protocol', 'Safety', 'Liveness', 'Progress', 'Fair', 'Input', 'Workload')
 ABSTRACT = ('Protocol', 'Safety', 'Liveness', 'Progress', 'Fair', 'Input', 'Observation',
             'Workload', 'ProtocolTrace', 'SysV', 'IdNormalization', 'DecimalPrefix', 'InputPrefix', 'WriteVectors')
@@ -1528,6 +1530,7 @@ def run(command, log, *, cwd=ROOT, env=None):
 
 
 def build_proofs(work, sources, flags, coqc):
+    # 每次在独立目录重新编译，避免旧的 .vo 文件掩盖源码中的错误。
     for source in sources:
         dest = work / source.name
         if source.resolve() != dest.resolve():
@@ -1551,6 +1554,8 @@ def check_context(log, allowed):
     if match is None:
         raise ProofError(f'Missing axiom audit ({log})')
     actual = set(match[1].split()) - {'<none>'}
+    # 协议演示传入空集合，检查结果必须没有额外公理。
+    # 定理中显式声明的合法输入、弱进展等前提仍是命题的一部分。
     if allowed is None:
         forbidden = {name for name in actual if name.startswith('SemFlow.')}
     else:
@@ -1602,9 +1607,12 @@ def protocol_sources(scope):
 
 def abstract(args, work, project):
     work.mkdir()
+    # 用 -Q 将工作目录映射到逻辑命名空间 SemFlow，供各模块相互引用。
     flags = ['-Q', '.', 'SemFlow']
     sources = [project / path for path in protocol_sources(args.scope)]
     build_proofs(work, sources, flags, args.coqc)
+    # coqc 已检查各文件中的证明和 Check 命令。再由 coqchk 独立复核
+    # 编译产物和依赖，-o 输出的摘要交给 check_context 审查。
     log = work / 'dependencies.log'
     run([args.coqchk, '-silent', '-o', *flags, *(f'SemFlow.{p.stem}' for p in sources)], log, cwd=work)
     check_context(log, set())
@@ -1805,8 +1813,8 @@ def main():
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f'{args.scope}-', dir=base))
     try:
-        # A run can take several minutes. Compile exactly the inputs that
-        # were hashed before any proof ran, even if the checkout is edited.
+        # 只编译这次计算摘要时保存的源码快照。结束时再与工作区比对，
+        # 避免验证过程中改过文件，却把旧版本的结果报告为当前版本通过。
         project = work / 'inputs'
         before = input_manifest(args.scope, project)
         (work / 'input-digests.json').write_text(json.dumps(before, indent=2) + '\n', encoding='utf-8')
@@ -1820,6 +1828,8 @@ def main():
         if input_manifest(args.scope) != before:
             raise ProofError(f'Verification inputs changed during this run ({work})')
         if args.scope == 'protocol':
+            # 前面的验证全部成功后才打印五项结果。最后一项合并了
+            # no_deadlock 和 fair_completion，只有后者需要弱公平调度。
             print('[PASS] 总容量     na + nb ≤ K')
             print('[PASS] 分类额度   na ≤ K−1，nb ≤ K−1')
             print('[PASS] 分类 FIFO  同类任务按放入顺序取出')
