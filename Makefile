@@ -8,6 +8,9 @@ JAVA ?= java
 TLA_JAR ?= tla2tools.jar
 COQC ?= coqc
 COQCHK ?= coqchk
+COQDEP ?= coqdep
+PROOF_JOBS ?= 3
+PROOF_RECHECK ?=
 COMPCERT_ROOT ?=
 VST_ROOT ?=
 ROUNDS ?= 1000
@@ -75,6 +78,14 @@ prove-buffer:
 
 prove-source:
 	$(PROOF_CHECK) --scope source $(PROOF_SOURCE)
+
+# Each layer checks only its stated roots and their transitive dependencies.
+PROOF_LAYERS := prove-normal prove-rejection prove-linux prove-buffer-linked prove-buffer-interruption prove-buffer-execution prove-stage2
+.PHONY: $(PROOF_LAYERS)
+$(PROOF_LAYERS):
+	$(PYTHON) -B verification/prove_layer.py --layer $(patsubst prove-%,%,$@) \
+	    --coqc "$(COQC)" --coqchk "$(COQCHK)" --coqdep "$(COQDEP)" --jobs "$(PROOF_JOBS)" \
+	    $(if $(strip $(PROOF_RECHECK)),--recheck "$(PROOF_RECHECK)") $(PROOF_SOURCE)
 
 build/sanitize/shared_buffer: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)

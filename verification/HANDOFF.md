@@ -1,5 +1,18 @@
 # SemFlow 证明交接
 
+## 2026-12-16 第二阶段验收检查点
+
+**本节为当前状态，下文保留历史记录。** 当前 Linux 正常全正确性、非法输入安全性、Buffer 合约与中断片段通过联合复核，702 个本地模块经过递归内核检查，68 条目标通过逐条公理检查。 `make prove` 仍保持失败关闭，完整故障安全未通过。详见[验收报告](STAGE2.md)、[源码校验表](stage2-source.sha256)和[定理清单](../build/audit/stage2-20261216/theorem-status.tsv)。
+
+- 以 `aa4d7f2a4c8743ab72758ead931c3a3e0c4aec8e` 加未暂存的 `src/buffer.c` 为准。源码 SHA-256 为 `c2c313d43192c67562c56f26e80530d9671286f0b0714b29c018b245d4598f56`，BufferClight 为 `1eb037db6f421a6dfc8aa0ccfc78bf27b060a5b8b5e1d0edb0040a9199f3b3f2`。工作树未提交。勿用仅含 HEAD 的检出替代。
+- 两条 `_exit(1)` 标记分支在原 `check_spec` 下不可达。中断后 `buffer_ok` 可能失效。SEM_UNDO 只撤销相应信号量调整，不能恢复槽位。中断层使用真实 Linux 退出语义，结论限于已证明的执行片段。
+- 在原容器 `/repo` 运行 `make prove-stage2 COMPCERT_ROOT=/opt/semflow/CompCert-3.15 VST_ROOT=/opt/semflow/VST-2.15`。独立目标、回归命令及限制见报告。完整入口和原七项白名单保持不变。
+- `spawn_failure_obligation ProductionMonitor.points false` 与 `true` 尚未开始。保留 `semflow_recoverable_failure_safety ProductionMonitor.linux` 的全部前提和结论。后续需要分别处理非空部分创建和完整创建两条运行，不得使用 `fault_free` 代替故障执行。
+
+---
+
+## 历史交接记录
+
 **2026-12-16 · Worker 启动延迟资源保持 · `make prove` 尚未通过**
 
 在现有工作树接续。单 Agent，自顶向下组合已有契约。先读 [最终规格](vst/ProductionComposition.v)、[故障归约](vst/ProductionSpawnOutcome.v) 和 [复用说明](reuse.md)。保留生产语义、工具链、公理白名单、可信计算基与全部验收要求。

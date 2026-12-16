@@ -163,11 +163,23 @@ Ltac unchanged_buffer sh p k na nb slots :=
   check_passes (PROP () LOCAL (temp _buffer p)
                        SEP (data_at sh t_buffer (fields k na nb slots) p)).
 
+(* The interrupted-shift marker is outside both legal lane ranges.
+   The true arm terminates the process and has no ordinary return. *)
+Local Ltac exclude_marker sh p k na nb slots :=
+  forward;
+  forward_if (PROP () LOCAL (temp _buffer p)
+                   SEP (data_at sh t_buffer (fields k na nb slots) p));
+  [ assert_PROP False by (entailer!; rep_lia); contradiction
+  | forward; entailer!
+  | ].
+
 Theorem body_check : semax_body Vprog Gprog f_check check_spec.
 Proof.
   start_function.
   unfold legal_counts in *; repeat match goal with H : _ /\ _ |- _ => destruct H end.
   unfold fields in *.
+  exclude_marker sh p k na nb slots.
+  exclude_marker sh p k na nb slots.
   forward.
   unchanged_buffer sh p k na nb slots.
   forward.

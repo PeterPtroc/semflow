@@ -280,7 +280,7 @@ SOURCE_MODULES = (*BUFFER_MODULES, 'ConfigWords', 'ConfigNumber', 'ConfigId', 'W
                   'ProductionForkReport',
                   'ProductionLaunchBoot',
                   'ProductionStartupPreservation', 'ProductionStartupDispatch',
-                  'ProductionPathLimit')
+                  'ProductionPathLimit', 'ProductionAssertion', 'BufferInterruptedGet', 'BufferInterruptedView')
 THEOREMS = {
     'InitialMemoryFrame': ('dry_slice_split', 'dry_slice_empty', 'split_dry_slice', 'split_dry_slices', 'initial_memory_owns_slice',
                            'initial_memory_with_ghost', 'split_ghost_resources', 'dry_slice_scalar',
@@ -370,6 +370,7 @@ THEOREMS = {
                          'ordinary_step_projects_frame', 'ordinary_retains_readable_permissions', 'variadic_call_projects'),
     'ProcessOrdinaryProjection': ('ordinary_view_step_projects_pool',),
     'BufferCheckExecution': ('linked_buffer_check_symbols', 'linked_buffer_size_executes', 'linked_buffer_check_executes',
+                             'linked_marked_check_executes',
                              'linked_buffer_initializer_returns_with_stores', 'linked_buffer_initializer_returns',
                              'linked_buffer_check_projects'),
     'MainBufferResources': ('buffer_initializer_stores_own_pool', 'trace_count_store_preserves_pool'),
@@ -1132,6 +1133,10 @@ THEOREMS = {
     'ProductionWorkerReport': ('worker_strerror', 'private_string_frame', 'report_after_text', 'worker_fprintf'),
     'ProductionWorkerPrint': ('worker_print_path', 'worker_print_exit', 'worker_name_arg', 'worker_vararg'),
     'ProductionWorkerFailure': ('failed_worker_exit', 'successful_worker_exit'),
+    'BufferInterruptedGet': ('interrupted_shift_marker', 'linked_marked_get_exits', 'linked_marked_put_exits',
+                             'marked_check_exits'),
+    'BufferInterruptedView': ('imported_interrupted_shift_exits',),
+    'ProductionAssertion': ('assertion_has_no_external_reply', 'assertion_request_unsafe'),
     'ProductionWorkerStatic': ('imported_static', 'worker_kernel_static', 'worker_diagnostic_static', 'progress_running', 'worker_static_interval'),
     'ProductionSavedReport': ('worker_report_interval', 'snapshot_report_fields', 'saved_worker_context'),
     'ProductionBoot': ('bind_worker_interval', 'boot_worker', 'history_worker_boot'),

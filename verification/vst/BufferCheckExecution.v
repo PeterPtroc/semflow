@@ -1,4 +1,5 @@
 From Coq Require Import List ZArith Lia Relation_Operators.
+From Coq Require Strings.String.
 From compcert Require Import AST Ctypes Clight Clightdefs Cop Coqlib Errors Globalenvs Integers Maps Memdata Memory Values.
 From compcert Require Import Events.
 From compcert Require Smallstep.
@@ -153,7 +154,7 @@ Proof.
   constructor.
   - constructor.
   - repeat constructor. cbn. tauto.
-  - change (list_disjoint [_buffer] [_t'1; _t'8; _t'7; _t'6; _t'5; _t'4; _t'3; _t'2]).
+  - change (list_disjoint [_buffer] [_t'1; _t'10; _t'9; _t'8; _t'7; _t'6; _t'5; _t'4; _t'3; _t'2]).
     unfold list_disjoint. intros x y InParam InTemp Same. subst y.
     destruct InParam as [<- | []]. cbn in InTemp.
     repeat (destruct InTemp as [Distinct | InTemp]; [discriminate Distinct |]). contradiction.
@@ -226,6 +227,82 @@ Local Ltac positive_guard comparison lhs rhs :=
     [reflexivity | (left; reflexivity) || (right; reflexivity) | eval_buf_temp | eval_buf_temp || constructor |
      eval_unsigned_condition]).
 
+(* The count marker is tested before capacity, size or any task field. *)
+Local Lemma marker_guard ge f k le te m tmp x yes no take :
+  PTree.get tmp te = Some (Vint (Int.repr x)) ->
+  Int.eq (Int.repr x) (Int.repr 32) = take ->
+  ClightLocal.ordinary_step ge
+    (State f (Sifthenelse (Ebinop Oeq (Etempvar tmp tuint) (Econst_int (Int.repr 32) tint) tint)
+      yes no) k le te m)
+    (State f (if take then yes else no) k le te m).
+Proof.
+  intros Value Test. eapply ClightLocal.step_ifthenelse with (b := take) (v1 := Val.of_bool take).
+  - rewrite <- Test. eapply eval_Ebinop with (v1 := Vint (Int.repr x)) (v2 := Vint (Int.repr 32));
+      [constructor; exact Value | constructor | reflexivity].
+  - destruct take; reflexivity.
+Qed.
+
+Local Lemma ordinary_count n : 0 <= n < 32 -> Int.eq (Int.repr n) (Int.repr 32) = false.
+Proof.
+  intro Range. apply Int.eq_false. intro Eq. apply (f_equal Int.unsigned) in Eq.
+  rewrite !Int.unsigned_repr in Eq by (change Int.max_unsigned with 4294967295; lia). lia.
+Qed.
+
+Local Ltac marker_test count branch test :=
+  next_step ltac:(eapply marker_guard with (x := count) (take := branch); [lookup_buf_temp | test]).
+
+Definition marker_exit : Clight.fundef := External
+  (EF_external "_exit"%string (mksignature [AST.Xint] AST.Xvoid cc_default)) [tint] tvoid cc_default.
+
+Local Lemma linked_marker_exit :
+  match ProgramLink.linked with
+  | Some program =>
+    match Genv.find_symbol (globalenv program) (rename_buffer __exit) with
+    | Some g => Genv.find_funct_ptr (globalenv program) g = Some marker_exit
+    | None => False
+    end
+  | None => False
+  end.
+Proof. vm_compute. reflexivity. Qed.
+
+Local Ltac call_marker_exit g Symbol Def :=
+  next_step ltac:(eapply ClightLocal.step_call with (vf := Vptr g Ptrofs.zero)
+    (tyargs := [tint]) (tyres := tvoid) (cconv := cc_default)
+    (fd := marker_exit) (vargs := [Vint Int.one]);
+    [reflexivity |
+     eapply eval_Elvalue with (loc := g) (ofs := Ptrofs.zero) (bf := Full);
+       [apply eval_Evar_global; [reflexivity | exact Symbol] | apply deref_loc_reference; reflexivity] |
+     eapply eval_Econs with (v1 := Vint Int.one); [constructor | reflexivity | constructor] |
+     exact Def | reflexivity]); apply rt1n_refl.
+
+(* Even a partially copied slot is allowed here. The first marked lane
+   sends control directly to the real linked _exit, with no writes. *)
+Theorem linked_marked_check_executes program b m na nb k :
+  ProgramLink.linked = Some program ->
+  Mem.load Mint32 m b 4 = Some (Vint (Int.repr na)) ->
+  Mem.load Mint32 m b 8 = Some (Vint (Int.repr nb)) ->
+  (na = 32 \/ nb = 32) ->
+  exists cont, ProcessLinuxFile.unchanged_c_steps (globalenv program)
+    (Callstate (Internal linked_check) [Vptr b Ptrofs.zero] k m)
+    (Callstate marker_exit [Vint Int.one] cont m).
+Proof.
+  intros Linked LoadA LoadB Mark.
+  pose proof linked_buffer_check_symbols as Sites. rewrite Linked in Sites.
+  destruct Sites as (Layout & _).
+  pose proof linked_marker_exit as Def. rewrite Linked in Def.
+  destruct (Genv.find_symbol (globalenv program) (rename_buffer __exit)) as [g |] eqn:Symbol; [|contradiction].
+  destruct (Int.eq (Int.repr na) (Int.repr 32)) eqn:Test.
+  - eexists. next_step ltac:(apply ClightLocal.step_internal_function; exact (check_entry _ b m)).
+    next_seq. next_seq. load_buf_lane b 0 na. next_skip.
+    marker_test na true ltac:(exact Test). call_marker_exit g Symbol Def.
+  - assert (nb = 32) as -> by (destruct Mark as [-> | ->]; [discriminate Test | reflexivity]).
+    eexists. next_step ltac:(apply ClightLocal.step_internal_function; exact (check_entry _ b m)).
+    next_seq. next_seq. load_buf_lane b 0 na. next_skip.
+    marker_test na false ltac:(exact Test). next_skip.
+    next_seq. next_seq. load_buf_lane b 1 32. next_skip.
+    marker_test 32 true ltac:(reflexivity). call_marker_exit g Symbol Def.
+Qed.
+
 (* The same checked assertions are used by init, put and get. Slot
    ownership is framed out because the generated check does not inspect it. *)
 Theorem linked_buffer_check_executes program b m cap na nb k :
@@ -242,6 +319,10 @@ Proof.
   destruct Counts as (Cap & CountA & CountB & Sum).
   destruct Words as (LoadCap & LoadA & LoadB).
   next_step ltac:(apply ClightLocal.step_internal_function; exact (check_entry _ b m)).
+  next_seq. next_seq. load_buf_lane b 0 na. next_skip.
+  marker_test na false ltac:(apply ordinary_count; lia). next_skip.
+  next_seq. next_seq. load_buf_lane b 1 nb. next_skip.
+  marker_test nb false ltac:(apply ordinary_count; lia). next_skip.
   next_seq. next_seq. load_buf_cap b cap. next_skip.
   positive_guard Cge cap 2. next_skip.
   next_seq. next_seq. load_buf_cap b cap. next_skip.

@@ -1,6 +1,7 @@
 #include "buffer.h"
 
 #include <assert.h>
+#include <unistd.h>
 #if defined(DUALFLOW_BUFFER_CHECKS) && !defined(NDEBUG)
 #include <string.h>
 #endif
@@ -10,9 +11,16 @@ static unsigned size(const Buffer *buffer)
     return buffer->count[TYPE_A] + buffer->count[TYPE_B];
 }
 
-#ifndef NDEBUG
 static void check(const Buffer *buffer)
 {
+    /* A lane normally holds at most capacity - 1 tasks. SEM_UNDO can
+       hand us the mutex after a consumer died during compaction. Never
+       inspect that prefix or interpret it as a closed, empty lane. */
+    if (buffer->count[TYPE_A] == MAX_CAPACITY)
+        _exit(1);
+    if (buffer->count[TYPE_B] == MAX_CAPACITY)
+        _exit(1);
+#ifndef NDEBUG
     assert(buffer->capacity >= 2);
     assert(buffer->capacity <= MAX_CAPACITY);
     assert(buffer->count[TYPE_A] < buffer->capacity);
@@ -30,10 +38,8 @@ static void check(const Buffer *buffer)
     assert(counts[TYPE_A] == buffer->count[TYPE_A]);
     assert(counts[TYPE_B] == buffer->count[TYPE_B]);
 #endif
-}
-#else
-#define check(buffer) ((void)0)
 #endif
+}
 
 void buffer_init(Buffer *buffer, unsigned capacity)
 {
@@ -44,7 +50,10 @@ void buffer_init(Buffer *buffer, unsigned capacity)
     check(buffer);
 }
 
-static inline void task_copy(Task *dest, const Task *src)
+/* Keep the shared stores on opposite sides of the copy even at -O2.
+   The production GCC must treat this call as an opaque memory effect. */
+__attribute((noipa))
+static void task_copy(Task *dest, const Task *src)
 {
     dest->id = src->id;
     dest->type = src->type;
@@ -87,14 +96,15 @@ bool buffer_get(Buffer *buffer, TaskType type, Task *task)
         if (buffer->slots[index].type == type)
             break;
     }
-    /* During abort, SEM_UNDO can release the mutex halfway through a
-       previous consumer's shift, before it decremented the lane count. */
     if (index >= total)
-        return false;
+        _exit(1);
     task_copy(task, &buffer->slots[index]);
+    /* Publish the new count in one store only after all moves finish. */
+    unsigned remaining = buffer->count[type] - 1;
+    buffer->count[type] = MAX_CAPACITY;
     for (unsigned next = index + 1; next < total; ++next)
         task_copy(&buffer->slots[next - 1], &buffer->slots[next]);
-    --buffer->count[type];
+    buffer->count[type] = remaining;
     check(buffer);
     return true;
 }

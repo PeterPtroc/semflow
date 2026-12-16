@@ -67,8 +67,16 @@ Proof.
   destruct (Bool.eqb (kind j) lane); split; try (unfold regs; repeat split;
     repeat first [rewrite PTree.gss|rewrite PTree.gso by discriminate]; auto).
   - eapply mapped_trans; [exact Step|]. mapped_read ltac:(apply ClightLocal.step_break_loop1).
-    mapped_skip. mapped_seq. get_lt i total ltac:(apply eval_Etempvar; unfold regs; now rewrite PTree.gso by discriminate)
-      ltac:(apply eval_Etempvar; unfold regs; now rewrite PTree.gso by discriminate).
+    mapped_skip. mapped_seq.
+    (* We just broke on a matching slot, so the defensive exit is unreachable. *)
+    mapped_read ltac:(eapply ClightLocal.step_ifthenelse with (b := false) (v1 := Vfalse);
+      [eapply eval_Ebinop with (v1 := vi i) (v2 := vi total);
+        [apply eval_Etempvar; unfold regs; now rewrite PTree.gso by discriminate
+        |apply eval_Etempvar; unfold regs; now rewrite PTree.gso by discriminate
+        |change (Some (Val.of_bool (Int.cmpu Cge (Int.repr i) (Int.repr total))) = Some Vfalse);
+         cbn [Int.cmpu]; unfold Int.ltu; repeat rewrite Int.unsigned_repr by rep_lia;
+         destruct (zlt _ _); [reflexivity|lia]]
+      |reflexivity]).
     mapped_skip. mapped_seq. apply rt1n_refl.
   - eapply mapped_trans; [exact Step|]. mapped_read ltac:(apply ClightLocal.step_skip_or_continue_loop1; now left).
     mapped_read ltac:(eapply ClightLocal.step_set with (v := vi (i+1)); eapply eval_Ebinop with (v1 := vi i) (v2 := vi 1);

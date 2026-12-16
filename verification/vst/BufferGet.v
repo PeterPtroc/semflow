@@ -66,18 +66,25 @@ Definition found_inv sh dstsh p dst b k na nb live slots old i :=
          temp _total (Vint (Int.repr (na + nb))); temp _index (Vint (Int.repr i)))
   SEP (data_at sh t_buffer (fields k na nb slots) p; data_at dstsh t_task old dst).
 
+(* While the array moves, the shared count of the selected lane is 32,
+   outside legal_counts. The private temporary holds the count to publish
+   after the final copy. The loop bound uses the original total. *)
 Definition shift_inv sh dstsh p dst b k na nb live slots i next :=
   PROP (i + 1 <= next <= na + nb)
   LOCAL (temp _buffer p; temp _task dst; temp _type (lane_value b);
+         temp _remaining (Vint (Int.repr ((if b then nb else na) - 1)));
          temp _total (Vint (Int.repr (na + nb))); temp _next (Vint (Int.repr next)))
-  SEP (data_at sh t_buffer (fields k na nb (shifted slots i (next - 1))) p;
+  SEP (data_at sh t_buffer (fields k (if b then na else 32) (if b then 32 else nb)
+                                   (shifted slots i (next - 1))) p;
        data_at dstsh t_task (repr_item (Znth i live)) dst).
 
 Definition shift_continue sh dstsh p dst b k na nb live slots i next :=
   PROP (i + 1 <= next < na + nb)
   LOCAL (temp _buffer p; temp _task dst; temp _type (lane_value b);
+         temp _remaining (Vint (Int.repr ((if b then nb else na) - 1)));
          temp _total (Vint (Int.repr (na + nb))); temp _next (Vint (Int.repr next)))
-  SEP (data_at sh t_buffer (fields k na nb (shifted slots i next)) p;
+  SEP (data_at sh t_buffer (fields k (if b then na else 32) (if b then 32 else nb)
+                                   (shifted slots i next)) p;
        data_at dstsh t_task (repr_item (Znth i live)) dst).
 
 Ltac get_start sh dstsh p dst b k na nb slots old :=
@@ -105,7 +112,11 @@ Ltac get_copy_out sh dstsh p dst b k na nb live slots old i Hlen Hid Hbase :=
     LOCAL (temp _buffer p; temp _task dst; temp _type (lane_value b);
            temp _total (Vint (Int.repr (na + nb))); temp _index (Vint (Int.repr i)))
     SEP (data_at sh t_buffer (fields k na nb slots) p; data_at dstsh t_task old dst)) in
-  passes post;
+  (* first_in_lane and counts_sum exclude the _exit guard. *)
+  forward_if post;
+  [ assert_PROP False by (entailer!; rep_lia); contradiction
+  | forward; entailer!
+  | ];
   assert_PROP (field_compatible t_buffer [] p) as Hbase by entailer!;
   pose proof (slot_compatible p i Hi Hbase) as Haddr;
   rewrite (buffer_split sh k na nb slots p), (slot_split sh slots p i Hi Hlen);
@@ -117,6 +128,16 @@ Ltac get_copy_out sh dstsh p dst b k na nb live slots old i Hlen Hid Hbase :=
   replace_SEP 0 (data_at sh t_buffer (fields k na nb slots) p)
     by (rewrite (buffer_split sh k na nb slots p), (slot_split sh slots p i Hi Hlen);
         rewrite_live_index i slots live; entailer!).
+
+Ltac get_mark k b na nb slots ma mb :=
+  let lane := eval cbv beta iota delta [lane_index] in (lane_index b) in
+  cbv beta iota delta [lane_value lane_index];
+  do 2 forward;
+  rewrite sub_repr;
+  forward;
+  change (fst (fields k na nb slots),
+      (upd_Znth lane [Vint (Int.repr na); Vint (Int.repr nb)] (Vint (Int.repr 32)), slots))
+    with (fields k ma mb slots).
 
 (* Split the array into disjoint adjacent cells, preserving the unshifted suffix. *)
 Ltac get_shift_copy sh p k na nb live slots i next Hid Hbase :=
@@ -159,7 +180,7 @@ Ltac get_shift_copy sh p k na nb live slots i next Hid Hbase :=
   replace (next - 1 + 1) with next in Hshift by lia;
   rewrite <- Hvalue, Hunchanged; unfold cur; rewrite Hshift.
 
-Ltac get_finish sh p b k na nb live spare slots i Hok Hfirst :=
+Ltac get_finish sh p b k na nb ma mb live spare slots i Hok Hfirst :=
   let lane := eval cbv beta iota delta [lane_index] in (lane_index b) in
   let na' := eval cbv beta iota in (if b then na else na - 1) in
   let nb' := eval cbv beta iota in (if b then nb - 1 else nb) in
@@ -172,12 +193,11 @@ Ltac get_finish sh p b k na nb live spare slots i Hok Hfirst :=
   unfold slots at 1;
   rewrite shifted_final by (assumption || lia);
   cbv beta iota delta [lane_value lane_index];
-  do 2 forward;
-  rewrite sub_repr;
+  forward;
   set (tail_slots := sublist (Zlength live - 1) 32 (slot_repr live spare));
   set (remaining_slots := slot_repr (remove_Znth i live) tail_slots);
-  change (fst (fields k na nb remaining_slots),
-      (upd_Znth lane [Vint (Int.repr na); Vint (Int.repr nb)] (Vint (Int.repr newcount)), remaining_slots))
+  change (fst (fields k ma mb remaining_slots),
+      (upd_Znth lane [Vint (Int.repr ma); Vint (Int.repr mb)] (Vint (Int.repr newcount)), remaining_slots))
     with (fields k na' nb' remaining_slots);
   pose proof (ok_remove b k na nb live i Hok Hfirst) as Hpost;
   cbn [count_delta Bool.eqb] in Hpost; rewrite Z.sub_0_r in Hpost;
@@ -233,6 +253,9 @@ Ltac prove_get sh dstsh p dst b k na nb live spare slots old Hok Hlen Hid :=
     let Hbase := fresh "Hbase" in
     assert (0 <= i < Zlength live) as Hi by (unfold first_in_lane in *; lia);
     get_copy_out sh dstsh p dst b k na nb live slots old i Hlen Hid Hbase;
+    let ma := eval cbv beta iota in (if b then na else 32) in
+    let mb := eval cbv beta iota in (if b then 32 else nb) in
+    get_mark k b na nb slots ma mb;
     forward_loop (EX next : Z, shift_inv sh dstsh p dst b k na nb live slots i next)
       continue: (EX next : Z, shift_continue sh dstsh p dst b k na nb live slots i next)
       break: (shift_inv sh dstsh p dst b k na nb live slots i (na + nb));
@@ -240,7 +263,7 @@ Ltac prove_get sh dstsh p dst b k na nb live spare slots old Hok Hlen Hid :=
       replace (i + 1 - 1) with i by lia; rewrite shifted_initial by lia; entailer!
     | let next := fresh "next" in
       Intros next; unfold shift_inv; Intros; forward_if;
-      [ get_shift_copy sh p k na nb live slots i next Hid Hbase;
+      [ get_shift_copy sh p k ma mb live slots i next Hid Hbase;
         unfold shift_continue; Exists next; entailer!
       | assert (next = na + nb) as -> by lia; forward; unfold shift_inv; entailer! ]
     | let next := fresh "next" in
@@ -248,7 +271,7 @@ Ltac prove_get sh dstsh p dst b k na nb live spare slots old Hok Hlen Hid :=
       unfold shift_inv; Exists (next + 1); replace (next + 1 - 1) with next by lia; entailer!
     | unfold shift_inv; Intros;
       match goal with Hfirst : first_in_lane b live i |- _ =>
-        get_finish sh p b k na nb live spare slots i Hok Hfirst end ] ].
+        get_finish sh p b k na nb ma mb live spare slots i Hok Hfirst end ] ].
 
 Theorem body_buffer_get : semax_body Vprog Gprog f_buffer_get get_spec.
 Proof.
