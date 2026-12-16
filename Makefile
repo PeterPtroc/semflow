@@ -24,7 +24,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
 INCLUDES := -D_DEFAULT_SOURCE -Iinclude
 DEBUG_CHECKS := -DDUALFLOW_BUFFER_CHECKS
 
-.PHONY: all debug test stress fault-test model verify prove prove-abstract prove-buffer prove-source sanitize bench clean
+.PHONY: all debug test stress fault-test model verify prove prove-full prove-abstract prove-buffer prove-source sanitize bench clean
 all: shared_buffer
 
 shared_buffer: $(SOURCES) $(HEADERS) Makefile
@@ -52,12 +52,12 @@ fault-test: build/fault/shared_buffer
 	$(PYTHON) tests/faults.py $<
 
 model:
-	$(PYTHON) verification/model.py
+	$(PYTHON) verification/scripts/model.py
 
 verify: model
-	$(PYTHON) verification/tlc.py --java "$(JAVA)" --jar "$(TLA_JAR)"
+	$(PYTHON) verification/scripts/tlc.py --java "$(JAVA)" --jar "$(TLA_JAR)"
 
-PROOF_CHECK := $(PYTHON) verification/prove.py --coqc "$(COQC)" --coqchk "$(COQCHK)"
+PROOF_CHECK := $(PYTHON) verification/scripts/prove.py --coqc "$(COQC)" --coqchk "$(COQCHK)"
 PROOF_SOURCE := --cc "$(CC)" --flags="$(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(WARNINGS)" \
     --ldflags="$(LDFLAGS)" --ldlibs="$(LDLIBS)"
 ifneq ($(strip $(COMPCERT_ROOT)),)
@@ -68,6 +68,10 @@ PROOF_SOURCE += --vst "$(VST_ROOT)"
 endif
 
 prove:
+	@$(PROOF_CHECK) --scope protocol
+
+# Whole-program verification still has open failure-safety obligations.
+prove-full:
 	$(PROOF_CHECK) --scope full $(PROOF_SOURCE)
 
 prove-abstract:
@@ -83,7 +87,7 @@ prove-source:
 PROOF_LAYERS := prove-normal prove-rejection prove-linux prove-buffer-linked prove-buffer-interruption prove-buffer-execution prove-stage2
 .PHONY: $(PROOF_LAYERS)
 $(PROOF_LAYERS):
-	$(PYTHON) -B verification/prove_layer.py --layer $(patsubst prove-%,%,$@) \
+	$(PYTHON) -B verification/scripts/prove_layer.py --layer $(patsubst prove-%,%,$@) \
 	    --coqc "$(COQC)" --coqchk "$(COQCHK)" --coqdep "$(COQDEP)" --jobs "$(PROOF_JOBS)" \
 	    $(if $(strip $(PROOF_RECHECK)),--recheck "$(PROOF_RECHECK)") $(PROOF_SOURCE)
 

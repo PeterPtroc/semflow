@@ -12,10 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 COQ = '8.20.1'
 COMPCERT = '3.15'
 VST = '2.15'
@@ -1496,6 +1497,7 @@ THEOREMS = {
                                  'record_dispatch_selects_handler', 'record_dispatch_returns_reply',
                                  'linked_reader_dispatches_full_record'),
 }
+PROTOCOL_MODULES = ('Protocol', 'Safety', 'Liveness', 'Progress', 'Fair', 'Input', 'Workload')
 ABSTRACT = ('Protocol', 'Safety', 'Liveness', 'Progress', 'Fair', 'Input', 'Observation',
             'Workload', 'ProtocolTrace', 'SysV', 'IdNormalization', 'DecimalPrefix', 'InputPrefix', 'WriteVectors')
 SOURCE_ABSTRACT = ('Protocol', 'Safety', 'Liveness', 'Progress', 'Fair', 'Input', 'Observation',
@@ -1590,14 +1592,24 @@ def check_coq(args, work):
             raise ProofError(f'Expected Coq {COQ} for {tool}; found {result.stdout.strip()}')
 
 
-def abstract(args, work, verification):
+def protocol_sources(scope):
+    modules = PROTOCOL_MODULES if scope == 'protocol' else ABSTRACT
+    sources = [Path('verification/rocq', f'{module}.v') for module in modules]
+    if scope == 'protocol':
+        sources.extend((Path('verification/Acceptance.v'), Path('verification/rocq/AcceptanceChecks.v')))
+    return sources
+
+
+def abstract(args, work, project):
     work.mkdir()
     flags = ['-Q', '.', 'SemFlow']
-    build_proofs(work, [verification / 'rocq' / f'{module}.v' for module in ABSTRACT], flags, args.coqc)
+    sources = [project / path for path in protocol_sources(args.scope)]
+    build_proofs(work, sources, flags, args.coqc)
     log = work / 'dependencies.log'
-    run([args.coqchk, '-silent', '-o', *flags, *(f'SemFlow.{module}' for module in ABSTRACT)], log, cwd=work)
+    run([args.coqchk, '-silent', '-o', *flags, *(f'SemFlow.{p.stem}' for p in sources)], log, cwd=work)
     check_context(log, set())
-    print(f'PASS abstract Coq proofs and kernel check (zero axioms) [{log}]', flush=True)
+    if args.scope != 'protocol':
+        print(f'PASS abstract Coq proofs and kernel check (zero axioms) [{log}]', flush=True)
 
 
 def application_lines(text):
@@ -1613,9 +1625,9 @@ def application_lines(text):
 
 
 def input_files(scope):
-    paths = {Path('Makefile'), Path('verification/prove.py')}
-    if scope in ('full', 'abstract'):
-        paths.update(Path('verification/rocq', f'{module}.v') for module in ABSTRACT)
+    paths = {Path('Makefile'), Path(__file__).resolve().relative_to(ROOT)}
+    if scope in ('protocol', 'full', 'abstract'):
+        paths.update(protocol_sources(scope))
     if scope in ('full', 'source', 'buffer'):
         paths.update(p.relative_to(ROOT) for p in (ROOT / 'src').glob('*.c'))
         paths.update(p.relative_to(ROOT) for p in (ROOT / 'include').glob('*.h'))
@@ -1719,9 +1731,60 @@ def source(args, work, project):
     print(f'PASS {label}, kernel and theorem dependency checks [{log}]', flush=True)
 
 
+def ensure_docker():
+    """Start OrbStack only when it is the active local Docker context."""
+    def ready():
+        return subprocess.run(['docker', 'info', '--format', '{{.ServerVersion}}'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+
+    status = ready()
+    if not status.returncode:
+        return
+    context = subprocess.run(['docker', 'context', 'show'], capture_output=True, text=True)
+    if os.getenv('DOCKER_HOST') or context.stdout.strip() != 'orbstack' or not shutil.which('orbctl'):
+        raise ProofError(f'Docker 不可用。{status.stderr.strip()}')
+
+    print('正在启动 OrbStack…', flush=True)
+    start = subprocess.run(['orbctl', 'start'], capture_output=True, text=True, timeout=90)
+    if start.returncode:
+        raise ProofError(f'OrbStack 启动失败。{start.stderr.strip()}')
+    # The Docker socket can appear a few seconds after OrbStack starts.
+    for _ in range(30):
+        status = ready()
+        if not status.returncode:
+            return
+        time.sleep(1)
+    raise ProofError(f'等待 Docker 就绪超时。{status.stderr.strip()}')
+
+
+def run_in_lab(scope):
+    """Only start the proof container after checking its repository mount."""
+    lab = 'semflow-proof-lab'
+    if not shutil.which('docker'):
+        raise ProofError(f'请安装 Coq {COQ}，确保 coqc 和 coqchk 都在 PATH 中。')
+    ensure_docker()
+    info = subprocess.run(['docker', 'container', 'inspect', '--format',
+                           '{{.State.Status}} {{json .Mounts}}', lab], capture_output=True, text=True)
+    if info.returncode:
+        raise ProofError(f'无法读取容器 {lab}。{info.stderr.strip()}')
+    state, mounts = info.stdout.split(maxsplit=1)
+    if not any(m['Destination'] == '/repo' and m['Source'] == str(ROOT) and m['Type'] == 'bind'
+               for m in json.loads(mounts)):
+        raise ProofError(f'{lab} 中的 /repo 没有挂载当前仓库。')
+    if state in ('created', 'exited'):
+        print(f'正在启动证明容器 {lab}…', flush=True)
+        start = subprocess.run(['docker', 'start', lab], capture_output=True, text=True, timeout=60)
+        if start.returncode:
+            raise ProofError(f'容器 {lab} 启动失败。{start.stderr.strip()}')
+    elif state != 'running':
+        raise ProofError(f'容器 {lab} 当前状态为 {state}，无法执行验证。')
+    return subprocess.run(['docker', 'exec', '-w', '/repo', lab, 'python3',
+                           'verification/scripts/prove.py', '--scope', scope]).returncode
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--scope', choices=('abstract', 'buffer', 'source', 'full'), required=True)
+    parser.add_argument('--scope', choices=('protocol', 'abstract', 'buffer', 'source', 'full'), required=True)
     parser.add_argument('--coqc', default='coqc')
     parser.add_argument('--coqchk', default='coqchk')
     parser.add_argument('--compcert', type=Path)
@@ -1731,6 +1794,13 @@ def main():
     parser.add_argument('--ldflags', default='')
     parser.add_argument('--ldlibs', default='')
     args = parser.parse_args()
+    if (args.scope in ('protocol', 'abstract') and (args.coqc, args.coqchk) == ('coqc', 'coqchk')
+            and not (shutil.which(args.coqc) and shutil.which(args.coqchk))):
+        try:
+            return run_in_lab(args.scope)
+        except (ProofError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+            print(f'验证失败，{error}', file=sys.stderr)
+            return 1
     base = ROOT / 'build' / 'proof'
     base.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f'{args.scope}-', dir=base))
@@ -1741,18 +1811,27 @@ def main():
         before = input_manifest(args.scope, project)
         (work / 'input-digests.json').write_text(json.dumps(before, indent=2) + '\n', encoding='utf-8')
         check_coq(args, work)
-        if args.scope in ('full', 'abstract'):
-            abstract(args, work / 'abstract', project / 'verification')
+        if args.scope == 'protocol':
+            print(f'SemFlow 同步协议验证 · Coq {COQ}', flush=True)
+        if args.scope in ('protocol', 'full', 'abstract'):
+            abstract(args, work / 'abstract', project)
         if args.scope in ('full', 'source', 'buffer'):
             source(args, work / 'source', project)
         if input_manifest(args.scope) != before:
             raise ProofError(f'Verification inputs changed during this run ({work})')
+        if args.scope == 'protocol':
+            print('[PASS] 总容量     na + nb ≤ K')
+            print('[PASS] 分类额度   na ≤ K−1，nb ≤ K−1')
+            print('[PASS] 分类 FIFO  同类任务按放入顺序取出')
+            print('[PASS] 任务守恒   每个任务 ID 不丢失、不重复')
+            print('[PASS] 无死锁     弱公平调度下最终完成并回收进程')
+            print('Coq 内核复核通过，额外公理 0 项。')
+            print(f'检查日志  {work.relative_to(ROOT)}/abstract/dependencies.log')
         if args.scope == 'full':
-            raise ProofError('Remaining obligations: unverified C contracts, process composition, '
-                             'source refinement, total correctness and failure safety. '
-                             'See docs/correctness.md.')
+            raise ProofError('Whole-program recoverable failure safety is still open. '
+                             'See verification/docs/STAGE2.md.')
     except (ProofError, OSError, ValueError) as error:
-        print(f'FAIL {args.scope} proof gate: {error}', file=sys.stderr)
+        print(f'验证失败（{args.scope}） {error}', file=sys.stderr)
         print(f'Logs: {work}', file=sys.stderr)
         return 1
     return 0

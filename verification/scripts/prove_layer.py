@@ -32,7 +32,7 @@ ROOTS = {
 STAGE2_LAYERS = ('linux', 'buffer-linked', 'buffer-interruption', 'buffer-execution')
 ROOTS['stage2'] = tuple(dict.fromkeys(m for name in STAGE2_LAYERS for m in ROOTS[name]))
 CLIGHT = {unit.title() + 'Clight' for unit in prove.UNITS}
-SCRIPT = Path('verification/prove_layer.py')
+SCRIPT = Path(__file__).resolve().relative_to(prove.ROOT)
 WHITELIST = 'verification/vst/axioms.txt'
 WHITELIST_SHA256 = '81bcbc9ac07ee0481a9afe57d24d02ad9dba762183b2bfd60e98ecf775724a8c'
 

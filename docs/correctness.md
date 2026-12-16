@@ -1,6 +1,8 @@
 # SemFlow 正确性与证明覆盖
 
-**状态：PARTIALLY VERIFIED。** 参数化协议、生产缓冲区契约、部分解析和 IPC 契约已获得机器证明。六个生产翻译单元能够生成并链接 Clight，但整程序的步模拟、正常终止、非法输入拒绝和故障清理尚未证明。`make prove` 在这些义务未完成时返回非零。
+[同步协议验证](../verification/README.md)使用 `make prove`，覆盖合法输入下同步协议的容量、分类额度、FIFO、任务守恒、无死锁与弱公平调度下的终止。
+
+**整程序仍为部分验证。** [第二阶段源码记录](../verification/docs/STAGE2.md)列出了当时已通过的正常执行、非法输入和缓冲区检查。下文的覆盖矩阵记录各项局部证明的范围。可恢复故障安全仍未证明，原整程序入口改为 `make prove-full`，会返回非零。
 
 ## 验收依据
 
@@ -53,7 +55,7 @@ READY[t] = n_t + e_t
 
 只有互斥锁使用 `SEM_UNDO`。子进程异常退出或 `fork` 失败时，父进程终止并回收剩余子进程，再清理 IPC 资源。
 
-[TLA+](../verification/DualFlow.tla) 和 [Python BFS](../verification/model.py) 按表中的申请、提交与释放拆分协议，抽象掉实际延迟、文件写入和系统调用故障。五个配置各自的不同状态数为 1,042、42,537、459、1,056 和 199，合计 45,293。TLC 和 BFS 的计数一致。
+[TLA+](../verification/models/DualFlow.tla) 和 [Python BFS](../verification/scripts/model.py) 按表中的申请、提交与释放拆分协议，抽象掉实际延迟、文件写入和系统调用故障。五个配置各自的不同状态数为 1,042、42,537、459、1,056 和 199，合计 45,293。TLC 和 BFS 的计数一致。
 
 ## 形式化规格与参数化定理
 
@@ -139,11 +141,11 @@ Rocq 的 `LocalStep` 依次对应 TLA+ 的 PutAcquire/Commit/Publish、GetAcquir
 
 [`ProcessCore.v`](../verification/vst/ProcessCore.v) 在**链接后实际 Clight** 上调度进程。它区分私有内存与共享字节，在片段内定义 `fork`、正常退出、回收、原子读写及 IPC 操作，并证明匹配批次的一步能模拟协议的资源更新。`production_sync_simulates` 仍要求调用者证明抽象局部阶段及批次标签的对应。调度中的 fork 复制私有内存快照，子进程从该快照读到同一份任务 ID。后续 mmap 的新块避开已存活的 ID 块。持续的任务 ID 寿命、文件描述符生命周期、移除时的挂起调用、`kill`、异步退出、全量清理和真实 Linux 执行向模型的投影均待证明。[私有快照与映射证明](../verification/vst/ProcessFork.v) · [Linux `fork(2)`](https://man7.org/linux/man-pages/man2/fork.2.html) · [Linux `semop(2)`](https://man7.org/linux/man-pages/man2/semop.2.html)
 
-[`ProcessSequential.v`](../verification/vst/ProcessSequential.v) 把普通步闭包接到 `ProcessCore.schedule`，并已用于链接后的 `number` 调用。VST 2.15 整程序顺序可靠性接口需要闭合的函数及外部契约，还含有当前公理清单之外的依赖。覆盖矩阵中的 VST 函数体证明和已接入调度的范围分别按各自的定理报告。完整依赖和接口前提见[可靠性定理审查](../verification/reuse.md#可靠性定理与具体进程调度)。
+[`ProcessSequential.v`](../verification/vst/ProcessSequential.v) 把普通步闭包接到 `ProcessCore.schedule`，并已用于链接后的 `number` 调用。VST 2.15 整程序顺序可靠性接口需要闭合的函数及外部契约，还含有当前公理清单之外的依赖。覆盖矩阵中的 VST 函数体证明和已接入调度的范围分别按各自的定理报告。完整依赖和接口前提见[可靠性定理审查](../verification/docs/reuse.md#可靠性定理与具体进程调度)。
 
 [`TraceMutex.v`](../verification/vst/TraceMutex.v) 证明仅日志的锁持有期间可以保持同一抽象许可状态，协议的拿锁批次无法通过，日志对应的抽象步骤在局部阶段匹配时可执行。模型中持锁进程退出只撤销其互斥调整。区分仅日志批次和关闭批次的依据仍需来自实际调用控制流。[`ProcessPublication.v`](../verification/vst/ProcessPublication.v) 在进程片段中证明，执行针对共享区域的 release store 后，下一次导入该区域的进程读取同一位置可见写入的字。还需把这一结论用于所有日志调用，并证明记录的完整前缀不变量。
 
-成功 `begin_get` 的组合证明使用 `ProcessCore.schedule` 的真实成功回复，保留调用者帧，并使用现有 `body_buffer_get` 的 VST 契约。该结果的共享资源池与调用者资源分解是显式前提。从 Linux 多进程执行到 VST 并发机器的通用模拟仍待建立。固定工具链的并发可靠性源码和依赖检查见[并发复用调查](../verification/reuse.md#并发证明复用与-process-to-thread-兼容性)。
+成功 `begin_get` 的组合证明使用 `ProcessCore.schedule` 的真实成功回复，保留调用者帧，并使用现有 `body_buffer_get` 的 VST 契约。该结果的共享资源池与调用者资源分解是显式前提。从 Linux 多进程执行到 VST 并发机器的通用模拟仍待建立。固定工具链的并发可靠性源码和依赖检查见[并发复用调查](../verification/docs/reuse.md#并发证明复用与-process-to-thread-兼容性)。
 
 `linux_local_schedule_forced` 复用普通步确定性，证明新增的 `MAP_FAILED` 比较规则与原有表达式求值互斥。启用的局部步及其共享区写回唯一确定所选进程的下一次调度结果。`linux_file_c_steps` 在同一个定时和文件调度关系中容纳该规则及原有 C 步。`main_mmap_event_enters_buffer_initializer_synced` 将同一份共享字节和调用者权限传到 `buffer_init` 的函数体。`main_mmap_event_returns_from_buffer_initializer` 沿同一调度关系走完三个标量写入及随后的 `check` 和 `size` 调用，到达 `main` 的调用续延。返回时共享块和映射长度保持，缓冲区计数均为零，文件状态、时钟和等待队列保持。[调度组合](../verification/vst/ProcessLinuxFile.v) · [共享字节同步](../verification/vst/SharedStoreView.v) · [初始化返回](../verification/vst/MainBufferReturn.v)
 
@@ -163,9 +165,9 @@ Rocq 的 `LocalStep` 依次对应 TLA+ 的 PutAcquire/Commit/Publish、GetAcquir
 
 抽象检查的 Coq 公理集为空。源码检查以 `coqchk -o` 重新检查对象，并逐项用 `Print Assumptions` 对照[逻辑依赖允许清单](../verification/vst/axioms.txt)。VST 函数体定理依赖所列库逻辑及外部接口契约；应用层函数没有引入为公理。批次步定理对普通 C 步参数化，不依赖 CompCert 的通用外部调用或汇编语义参数；实际 Clight 实例禁止在普通步中调用外部函数或执行 builtin。正式二进制的对应性还依赖 GCC/Clight 对 AArch64 Linux ABI、结构体布局、使用到的 libc 声明及原语语义的一致性。预处理对比仅就应用源码检查，规范化了断言诊断中 `__PRETTY_FUNCTION__` 与 `__func__` 的差别；未用的 128 位信号帧定义在生成 `main.c` 的 Clight 时被排除。
 
-**整程序剩余义务：** 闭合整文件输入解析，将已证初始化前缀接到创建循环和各工作进程的入口；将各进程的 C 控制流、系统调用和所有权连接到每个抽象步骤；证明定时轨迹及 CSV 字节输出；从具体调度和有限中断推导抽象公平并排除无限内部步；证明成功终态与资源回收，以及独立的非法输入和可恢复故障定理。尚无全程序可信假设清单可用于声称端到端定理成立。
+**整程序剩余义务。** [故障归约](../verification/vst/ProductionSpawnOutcome.v)仍需处理部分创建子进程和全部创建后的两条故障路径，才能证明允许的故障执行全程安全、返回时报告失败，并在可清理时最终回收资源。见[阶段记录](../verification/docs/STAGE2.md#开放义务)。
 
-[证明复用调查](../verification/reuse.md)列出了剩余义务、现有定理和库接口。已证缓冲区的 VSU 封装和作用域化链接中的导入匹配见 [`BufferVSU.v`](../verification/vst/BufferVSU.v)。
+[证明复用调查](../verification/docs/reuse.md)列出了剩余义务、现有定理和库接口。已证缓冲区的 VSU 封装和作用域化链接中的导入匹配见 [`BufferVSU.v`](../verification/vst/BufferVSU.v)。
 
 ## 实测结果
 
@@ -182,4 +184,4 @@ C 回归在 Ubuntu 26.04.1 ARM64（OrbStack）上使用 GCC 15.2.0、glibc 2.43�
 | 2 | 32 | 6.388 | 6.724 | 10.007 | 10.647 |
 | 32 | 32 | 6.488 | 6.991 | 10.799 | 11.199 |
 
-[工具链和复现实验命令](../verification/README.md)
+[工具链和复现实验命令](../verification/docs/toolchain.md)

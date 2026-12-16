@@ -9,7 +9,8 @@ from pathlib import Path
 from time import perf_counter
 
 
-HERE = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[2]
+MODELS = ROOT / 'verification' / 'models'
 CONFIGS = ('DualFlow.cfg', 'K3Multi.cfg', 'OnlyA.cfg', 'OnlyB.cfg', 'Zero.cfg')
 
 
@@ -24,7 +25,7 @@ def main():
         parser.error(f'TLC jar missing: {args.jar}. Set TLA_JAR=/path/to/tla2tools.jar.')
     if args.workers < 1:
         parser.error('workers must be positive')
-    output = HERE.parent / 'build' / 'tlc'
+    output = ROOT / 'build' / 'tlc'
     output.mkdir(parents=True, exist_ok=True)
     for config in args.config or CONFIGS:
         name = Path(config).stem
@@ -36,7 +37,7 @@ def main():
                    '-config', config, 'DualFlow']
         try:
             with log.open('wb') as sink:
-                status = subprocess.run(command, cwd=HERE, stdout=sink, stderr=subprocess.STDOUT).returncode
+                status = subprocess.run(command, cwd=MODELS, stdout=sink, stderr=subprocess.STDOUT).returncode
         except OSError as error:
             print(f'Could not start TLC: {error}', file=sys.stderr)
             return 1
