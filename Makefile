@@ -6,6 +6,10 @@ LDLIBS ?=
 PYTHON ?= python3
 JAVA ?= java
 TLA_JAR ?= tla2tools.jar
+COQC ?= coqc
+COQCHK ?= coqchk
+COMPCERT_ROOT ?=
+VST_ROOT ?=
 ROUNDS ?= 1000
 SEED ?= 20261208
 BENCH_RUNS ?= 60
@@ -17,7 +21,7 @@ WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
 INCLUDES := -D_DEFAULT_SOURCE -Iinclude
 DEBUG_CHECKS := -DDUALFLOW_BUFFER_CHECKS
 
-.PHONY: all debug test stress fault-test model verify sanitize bench clean
+.PHONY: all debug test stress fault-test model verify prove prove-abstract prove-buffer prove-source sanitize bench clean
 all: shared_buffer
 
 shared_buffer: $(SOURCES) $(HEADERS) Makefile
@@ -49,6 +53,28 @@ model:
 
 verify: model
 	$(PYTHON) verification/tlc.py --java "$(JAVA)" --jar "$(TLA_JAR)"
+
+PROOF_CHECK := $(PYTHON) verification/prove.py --coqc "$(COQC)" --coqchk "$(COQCHK)"
+PROOF_SOURCE := --cc "$(CC)" --flags="$(CPPFLAGS) $(INCLUDES) $(CFLAGS) $(WARNINGS)" \
+    --ldflags="$(LDFLAGS)" --ldlibs="$(LDLIBS)"
+ifneq ($(strip $(COMPCERT_ROOT)),)
+PROOF_SOURCE += --compcert "$(COMPCERT_ROOT)"
+endif
+ifneq ($(strip $(VST_ROOT)),)
+PROOF_SOURCE += --vst "$(VST_ROOT)"
+endif
+
+prove:
+	$(PROOF_CHECK) --scope full $(PROOF_SOURCE)
+
+prove-abstract:
+	$(PROOF_CHECK) --scope abstract
+
+prove-buffer:
+	$(PROOF_CHECK) --scope buffer $(PROOF_SOURCE)
+
+prove-source:
+	$(PROOF_CHECK) --scope source $(PROOF_SOURCE)
 
 build/sanitize/shared_buffer: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p $(@D)

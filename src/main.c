@@ -189,7 +189,7 @@ int main(int argc, char **argv)
         goto cleanup;
     }
     buffer_init(&run.shared->buffer, config.capacity);
-    atomic_init(&run.shared->trace_count, 0);
+    run.shared->trace_count = 0; /* Initialization before any fork. */
     run.semid = ipc_create(config.capacity);
     if (run.semid == -1) {
         perror("initialize semaphores");

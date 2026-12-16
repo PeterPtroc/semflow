@@ -1,17 +1,17 @@
 #ifndef DUALFLOW_RUNTIME_H
 #define DUALFLOW_RUNTIME_H
 
-#include <stdatomic.h>
 #include <sys/types.h>
 
 #include "buffer.h"
+#include "ipc.h"
 
 typedef enum { REQ_PUT, PUT, REQ_GET, GET, DONE, REAP } Event;
 
 /* Five rows per task, a final request per consumer, and one reap per child. */
 enum { TRACE_CAPACITY = 5 * MAX_TASKS + 2 * MAX_GROUP_SIZE + MAX_ACTORS };
 
-typedef struct {
+typedef struct TraceRecord {
     const Actor *actor;
     const char *id;
     pid_t pid;
@@ -21,26 +21,17 @@ typedef struct {
     unsigned char na, nb;
 } TraceRecord;
 
-typedef struct {
+typedef struct Shared {
     Buffer buffer;
     bool closed[TYPE_COUNT];
-    atomic_uint trace_count;
+    unsigned trace_count; /* After fork, access only via the trace atomics. */
     TraceRecord trace[TRACE_CAPACITY];
 } Shared;
 
-typedef struct {
+typedef struct Run {
     Shared *shared;
     int semid;
 } Run;
-
-int ipc_create(unsigned capacity);
-int ipc_remove(int semid);
-int ipc_lock(int semid);
-int ipc_unlock(int semid);
-int ipc_begin_put(int semid, TaskType type);
-int ipc_publish(int semid, TaskType type, unsigned permits);
-int ipc_begin_get(int semid, TaskType type);
-int ipc_finish_get(int semid, TaskType type);
 
 int trace_write(const Shared *shared, int fd);
 /* Requires MUTEX or sole ownership after all children have been reaped. */

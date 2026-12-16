@@ -12,14 +12,14 @@
 
 typedef enum { TYPE_A, TYPE_B, TYPE_COUNT } TaskType;
 
-typedef struct {
+typedef struct Task {
     const char *id; /* Canonical decimal text in immutable memory inherited by fork. */
     TaskType type;
     int value;
     size_t producer;
 } Task;
 
-typedef struct {
+typedef struct Actor {
     char name[4];
     TaskType type;
     bool produces;
@@ -27,7 +27,7 @@ typedef struct {
     int work_ms;
 } Actor;
 
-typedef struct {
+typedef struct Config {
     unsigned capacity;
     unsigned group_count[4]; /* PA, PB, CA, CB */
     size_t actor_count;

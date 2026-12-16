@@ -1,14 +1,16 @@
-#include "runtime.h"
+#include "ipc.h"
 
 #include <errno.h>
 #include <sys/ipc.h>
 #include <sys/sem.h>
 
 #if defined(_SEM_SEMUN_UNDEFINED)
+/* Match the complete union read by glibc's variadic semctl. */
 union semun {
     int val;
     struct semid_ds *buf;
     unsigned short *array;
+    struct seminfo *__buf;
 };
 #endif
 

@@ -26,10 +26,13 @@ make
 | `make stress ROUNDS=1000 SEED=20261208` | 运行可复现的随机压力测试 |
 | `make fault-test` / `make sanitize` | 运行故障注入 / ASan 与 UBSan |
 | `make model` / `make verify TLA_JAR=/path/to/tla2tools.jar` | 检查协议模型，后者加跑 TLC |
+| `make prove-abstract` | 检查 Coq 参数化协议和局部轨迹定理 |
+| `make prove-buffer` / `make prove-source` | 检查缓冲区契约，或重建全部 Clight 翻译单元并检查局部源码证明与进程语义片段 |
+| `make prove` | 源码级端到端验收入口，剩余证明义务会使其返回非零 |
 | `make bench` | 测量 100 个零延迟任务的端到端中位耗时与 P95 |
 
 测试使用 Python 3.10+，TLC 另需 Java 和 `tla2tools.jar`。
 
-在 Ubuntu 26.04.1 ARM64（OrbStack）上用 GCC `-O2` 对照 `b8012af`，六组基准各测 60 次，中位耗时缩短约 5%–27%。可用 `make bench BASELINE=/path/to/baseline/shared_buffer` 复测。
+可用 `make bench BASELINE=/path/to/baseline/shared_buffer` 复测；[正确性文档](docs/correctness.md#实测结果)记录了最近一轮对照结果。
 
-[同步协议与正确性](docs/correctness.md)
+**形式化验证状态：PARTIALLY VERIFIED。** [正确性和验收覆盖](docs/correctness.md) · [证明工具链](verification/README.md)

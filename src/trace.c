@@ -33,26 +33,37 @@ static int write_all(int fd, struct iovec *parts, int count)
     return 0;
 }
 
-/* The count must remain usable if a process dies inside the critical section. */
-_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "trace count requires lock-free atomic stores");
+/* Use the sized GCC intrinsics directly: Clight represents them as primitive
+   external calls, and GCC inlines them on our lock-free targets. */
+#if !defined(__GCC_ATOMIC_INT_LOCK_FREE) || __GCC_ATOMIC_INT_LOCK_FREE != 2
+#error "trace count requires lock-free unsigned atomic operations"
+#endif
+_Static_assert(sizeof(unsigned) == 4 && _Alignof(unsigned) >= 4,
+               "trace count requires an aligned 32-bit word");
+extern unsigned __atomic_load_4(const volatile void *, int);
+extern void __atomic_store_4(volatile void *, unsigned, int);
 
 int trace_locked(const Run *run, Event event, const Actor *actor, pid_t pid,
                  const Task *task, int value)
 {
     Shared *shared = run->shared;
-    unsigned index = atomic_load_explicit(&shared->trace_count, memory_order_acquire);
+    unsigned index = __atomic_load_4(&shared->trace_count, __ATOMIC_ACQUIRE);
     if (index >= TRACE_CAPACITY) {
         errno = EOVERFLOW;
         return -1;
     }
     TaskType type = task == NULL ? actor->type : task->type;
-    shared->trace[index] = (TraceRecord){
-        .actor = actor, .id = task == NULL ? "-" : task->id, .pid = pid,
-        .event = event, .value = value, .kind = event == REAP ? '-' : (type == TYPE_A ? 'A' : 'B'),
-        .na = shared->buffer.count[TYPE_A], .nb = shared->buffer.count[TYPE_B],
-    };
+    TraceRecord *record = &shared->trace[index];
+    record->actor = actor;
+    record->id = task == NULL ? "-" : task->id;
+    record->pid = pid;
+    record->event = event;
+    record->value = value;
+    record->kind = event == REAP ? '-' : (type == TYPE_A ? 'A' : 'B');
+    record->na = shared->buffer.count[TYPE_A];
+    record->nb = shared->buffer.count[TYPE_B];
     /* Publish only complete records so SEM_UNDO can expose a usable prefix. */
-    atomic_store_explicit(&shared->trace_count, index + 1, memory_order_release);
+    __atomic_store_4(&shared->trace_count, index + 1, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -94,7 +105,7 @@ int trace_write(const Shared *shared, int fd)
     if (write_all(fd, &head, 1) == -1)
         return -1;
 
-    unsigned count = atomic_load_explicit(&shared->trace_count, memory_order_acquire);
+    unsigned count = __atomic_load_4(&shared->trace_count, __ATOMIC_ACQUIRE);
     for (unsigned index = 0; index < count;) {
         RowText text[BATCH_ROWS];
         struct iovec parts[3 * BATCH_ROWS];

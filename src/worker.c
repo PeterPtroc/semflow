@@ -28,7 +28,7 @@ static int produce(const Run *run, const Config *config, size_t index, pid_t pid
             trace_event(run, REQ_PUT, actor, pid, task, 0) == -1 ||
             ipc_begin_put(run->semid, actor->type) == -1)
             return -1;
-        buffer_put(&run->shared->buffer, *task);
+        buffer_put(&run->shared->buffer, task);
         if (trace_locked(run, PUT, actor, pid, task, 0) == -1 ||
             ipc_publish(run->semid, actor->type, 1) == -1)
             return -1;

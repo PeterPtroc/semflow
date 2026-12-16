@@ -59,6 +59,18 @@ static bool parse_delay(Config *config, char **fields)
     return false;
 }
 
+static const char *normalize_task_id(const char *id)
+{
+    if (*id == '+')
+        ++id;
+    id += strspn(id, "0");
+    if (*id == '\0')
+        return NULL;
+    if (id[strspn(id, "0123456789")] != '\0')
+        return NULL;
+    return id;
+}
+
 static const char *parse_task(Config *config, char **fields)
 {
     if (config->task_count == MAX_TASKS)
@@ -72,15 +84,13 @@ static const char *parse_task(Config *config, char **fields)
         return "invalid task type";
 
     int producer, value;
-    if (!number(fields[3], 1, (int)config->group_count[type], &producer) ||
-        !number(fields[4], -1000, 1000, &value))
+    if (!number(fields[3], 1, (int)config->group_count[type], &producer))
+        return "invalid producer or value";
+    if (!number(fields[4], -1000, 1000, &value))
         return "invalid producer or value";
 
-    const char *id = fields[1];
-    if (*id == '+')
-        ++id;
-    id += strspn(id, "0");
-    if (*id == '\0' || id[strspn(id, "0123456789")] != '\0')
+    const char *id = normalize_task_id(fields[1]);
+    if (id == NULL)
         return "task ID must be a positive decimal integer";
     for (size_t i = 0; i < config->task_count; ++i) {
         if (strcmp(config->tasks[i].id, id) == 0)
@@ -90,7 +100,12 @@ static const char *parse_task(Config *config, char **fields)
     if (copy == NULL)
         return "cannot allocate task ID";
     size_t first = type == TYPE_A ? 0 : config->group_count[TYPE_A];
-    config->tasks[config->task_count++] = (Task){copy, type, value, first + (size_t)producer - 1};
+    Task *task = &config->tasks[config->task_count];
+    task->id = copy;
+    task->type = type;
+    task->value = value;
+    task->producer = first + (size_t)producer - 1;
+    ++config->task_count;
     return NULL;
 }
 
@@ -147,26 +162,27 @@ int config_read(FILE *input, Config *config)
                 expected = record_size(word, has_config);
                 if (expected == 0) {
                     error = has_config ? "expected DELAY or TASK" : "expected CONFIG";
-                    goto done;
+                    break;
                 }
             }
             fields[count] = strdup(word);
             if (fields[count] == NULL) {
                 error = "cannot allocate input field";
-                goto done;
+                break;
             }
             if (++count == expected) {
                 error = parse_record(config, count, fields);
                 if (error != NULL)
-                    goto done;
+                    break;
                 has_config = true;
                 while (count != 0)
                     free(fields[--count]);
             }
         }
+        if (error != NULL)
+            break;
     }
 
-done:
     if (error != NULL)
         fprintf(stderr, "input line %zu: %s\n", start_line, error);
     while (count != 0)
