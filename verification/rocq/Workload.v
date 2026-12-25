@@ -1,5 +1,5 @@
 From Coq Require Import List ZArith Lia Bool Sorting.Permutation.
-From SemFlow Require Import Protocol Input Safety Fair.
+From SemFlow Require Import Protocol Input Safety Progress Fair.
 Import ListNotations.
 Local Open Scope Z_scope.
 
@@ -106,18 +106,67 @@ Proof.
   rewrite map_app, concat_app, !map_map in C. exact C.
 Qed.
 
-(* 先从合法输入得到 K ≥ 2、两类消费者人数均为正，应用 Fair.v 得到
-   终态与生产计划的排列关系。最后借助上一定理，把结论追溯到输入任务表。 *)
+(* 把输入规格接到协议定理上。容量、无死锁和最终完成共用这些下界。 *)
+Lemma protocol_requirements {bytes conf rs} (valid : valid_input bytes conf rs) :
+  2 <= capacity conf /\ (0 < Z.to_nat (ca_count conf))%nat /\
+  (0 < Z.to_nat (cb_count conf))%nat.
+Proof.
+  destruct (valid_input_bounds _ _ _ valid) as (K & _ & _ & CA & CB & _).
+  repeat split; lia.
+Qed.
+
+Definition queue_size (l : @Lane Task) := Z.of_nat (length (queue l)).
+Definition completed_tasks (s : @State Task) := done (lane_a s) ++ done (lane_b s).
+
+(* 预约但尚未放入的格子也占用许可。capacity_safety 已证明实际队长
+   不超过占用量，这里把它的结论按总容量、分类额度的顺序整理好。 *)
+Lemma input_queue_limits {bytes conf rs s} (valid : valid_input bytes conf rs)
+    (reached : Reachable (input_initial conf rs) s) :
+  let na := queue_size (lane_a s) in
+  let nb := queue_size (lane_b s) in
+  let K := capacity conf in
+  na + nb <= K /\ (na <= K - 1 /\ nb <= K - 1).
+Proof.
+  pose proof (proj1 (protocol_requirements valid)) as minimum.
+  destruct (resource_invariant _ _ _ _ _ _ minimum reached) as [balance nonneg].
+  destruct (capacity_safety _ _ balance nonneg) as [[_ a] [[_ b] total]].
+  exact (conj total (conj a b)).
+Qed.
+
+(* 输入任务 → 各生产者的计划 → 当前清单。两次排列都保留每份任务的
+   出现次数，因而输入 ID 的唯一性也能传到当前清单。 *)
+Lemma input_inventory {bytes conf rs s} (valid : valid_input bytes conf rs)
+    (reached : Reachable (input_initial conf rs) s) :
+  Permutation (tasks rs) (global_inventory s) /\
+  NoDup (map task_id (global_inventory s)).
+Proof.
+  pose proof (producer_plans_cover_input _ _ _ valid) as assigned.
+  pose proof (task_conservation _ _ _ _ _ _ reached) as preserved.
+  pose proof (Permutation_trans assigned preserved) as same_tasks.
+  split.
+  - exact same_tasks.
+  - apply (Permutation_NoDup (Permutation_map task_id same_tasks)).
+    destruct (valid_input_bounds _ _ _ valid) as (_ & _ & _ & _ & _ & _ & ids).
+    exact ids.
+Qed.
+
+Lemma input_progress {bytes conf rs s} (valid : valid_input bytes conf rs)
+    (reached : Reachable (input_initial conf rs) s) :
+  terminal s \/ enabled s.
+Proof.
+  destruct (protocol_requirements valid) as (K & CA & CB).
+  exact (reachable_progress _ _ _ _ _ _ reached K CA CB).
+Qed.
+
+(* Fair.v 给出终态及其与生产计划的排列关系，再追溯到原始输入。 *)
 Theorem valid_input_abstract_completes bytes conf rs run :
   valid_input bytes conf rs -> execution (input_initial conf rs) run -> weak_progress run ->
-  exists n, terminal (run n) /\ Permutation (tasks rs) (done (lane_a (run n)) ++ done (lane_b (run n))).
+  exists n, terminal (run n) /\ Permutation (tasks rs) (completed_tasks (run n)).
 Proof.
   intros Valid Ex Fair.
-  destruct (valid_input_bounds _ _ _ Valid) as [K [_ [_ [CA [CB _]]]]].
+  destruct (protocol_requirements Valid) as (K & CA & CB).
   unfold input_initial in Ex.
-  assert (KC : 2 <= capacity conf) by lia.
-  assert (NA : (0 < Z.to_nat (ca_count conf))%nat) by lia.
-  assert (NB : (0 < Z.to_nat (cb_count conf))%nat) by lia.
-  destruct (abstract_normal_completion _ _ _ _ _ run KC NA NB Ex Fair) as [n [F P]].
-  exists n; split; [exact F |]. eapply Permutation_trans; [eapply producer_plans_cover_input; eassumption | exact P].
+  destruct (abstract_normal_completion _ _ _ _ _ run K CA CB Ex Fair) as [n [F P]].
+  exists n. split; [exact F |].
+  exact (Permutation_trans (producer_plans_cover_input _ _ _ Valid) P).
 Qed.
