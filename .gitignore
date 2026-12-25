@@ -3,3 +3,9 @@
 /output.csv
 /failures/
 __pycache__/
+
+# macOS metadata and local course submissions
+.DS_Store
+/G12_code*/
+/*.zip
+/*.docx
